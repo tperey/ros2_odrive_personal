@@ -36,7 +36,7 @@ const FurataParams furata_p = {
     10.0f,
     9.81f,
 };
-const float x0[FurataKFBase::NX] = {0.0, FurataKFBase::kPi, 0.0, 0.0};
+float x0[FurataKFBase::NX] = {0.0, FurataKFBase::kPi, 0.0, 0.0};
 
 // Measurement Covariance R - based on encoder quantization
 // t2 (2400 counts/rev): (2π/2400)²/12 ≈ 5.7e-7
@@ -112,11 +112,11 @@ void loop() {
         uint32_t now = micros();
         if ( (now-t_prev) > (uint32_t) (dt_s * 1e6)) {
             // Change to simulate other torque inputs. i.e. sine
-            // float amp = 0.1;  // [N-m]
-            // float sine_freq = 2.0f; // Freq of commanded wave in Hz
-            // float t = 0.001 * millis();
-            // float phase = t * (2*FurataKFBase::kPi) * sine_freq;
-            tau_setpoint = 0.0; // sinf(phase)
+            float amp = 0.1;  // [N-m]
+            float sine_freq = 2.0f; // Freq of commanded wave in Hz
+            float t = 0.001 * millis();
+            float phase = t * (2*FurataKFBase::kPi) * sine_freq;
+            tau_setpoint = amp*sinf(phase); // 0.0; 
 
             // Command, and poll
             command_odrv0_torque(tau_setpoint);  
