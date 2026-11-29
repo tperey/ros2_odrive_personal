@@ -1120,9 +1120,11 @@ void sendTelemetry_furata(const FurataTelemetry& tel) {
   //  12-27 | x_hat[0..3]                            | tel.x_hat (pos's and vel's)
   //  28-31 | Iq_Setpoint                            | last_currents.Iq_Setpoint
   //  32-35 | Iq_Measured                            | last_currents.Iq_Measured
-  //  36-39 | Torque_Target [flipped, incl. ffwd   ] | -last_torques.Torque_Target
+  //  36-39 | Torque_Target [flipped, incl. ffwd].   | -last_torques.Torque_Target
   //  40-43 | Torque_Estimate [flipped]              | -last_torques.Torque_Estimate
-  //     44 | checksum = sum(bytes) mod 256          |
+  //  44-47 | t1_meas                                | tel.t1_meas (raw, what the KF saw)
+  //  48-51 | t2_meas                                | tel.t2_meas (raw, what the KF saw)
+  //     52 | checksum = sum(bytes) mod 256          |
   //
   //   uint8_t packet[FURATA_TEL_PKCT_SIZE];
   //   ... memcpy each field like sendTelemetry_singleODCW_pendulum ...
@@ -1159,6 +1161,9 @@ void sendTelemetry_furata(const FurataTelemetry& tel) {
   memcpy(&packet[32], &cur_Iq_Measured, 4);
   memcpy(&packet[36], &cur_Tau_Target, 4);
   memcpy(&packet[40], &cur_Tau_Estimate, 4);
+
+  memcpy(&packet[44], &tel.t1_meas, 4); // Raw measurements fed to the KF
+  memcpy(&packet[48], &tel.t2_meas, 4);
 
   uint8_t checksum = 0; // Simple checksum = sum of previous bytes modulo 256
   for (int i = 0; i < (FURATA_TEL_PKCT_SIZE-1); i++) checksum += packet[i];

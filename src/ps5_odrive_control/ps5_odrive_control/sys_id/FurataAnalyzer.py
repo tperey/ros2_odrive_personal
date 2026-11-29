@@ -59,6 +59,11 @@ from pathlib import Path
 from scipy.signal import cont2discrete
 from scipy.linalg import solve_discrete_are, expm
 
+# Pendulum Coulomb friction is modeled as fs2*tanh(fs2_k*t2d). fs2_k is set by
+# PendulumAnalyzer (the k fs2 was fit with) and stored in arm2*.json. This
+# default only applies to configs written before fs2_k was stored.
+DEFAULT_FS2_K = 10.0
+
 class FurataAnalyzer:
 
     RESID_FEATURE_NAMES = ["1", "tau", "t1d", "t2d", "t1d*|t1d|", "t2d*|t2d|", "tanh(50*t1d)", "tanh(50*t2d)",
@@ -337,11 +342,15 @@ class FurataAnalyzer:
             arm1_json = config_folder / "arm1.json"
             arm2_json = config_folder / "arm2.json"
         else:
-            arm1_json = config_folder / "arm1_fs.json"
-            arm2_json = config_folder / "arm2_fs.json"
+            arm1_json = config_folder / "arm1_fs2.json"
+            arm2_json = config_folder / "arm2_fs2.json"
 
         self.arm1_params = json.loads(arm1_json.read_text())
         self.arm2_params = json.loads(arm2_json.read_text())
+        if "sigma_a1" not in self.arm1_params.keys():
+            self.arm1_params["sigma_a1"] = float("nan")  # Default, to prevent use without fitting
+        if "sigma_a2" not in self.arm2_params.keys():
+            self.arm2_params["sigma_a2"] = float("nan")
 
         self.arm1_json = arm1_json  # For future logging
         self.arm2_json = arm2_json
@@ -361,49 +370,54 @@ class FurataAnalyzer:
         self.header_path = Path(header_path)
         self.header_path.mkdir(parents=True, exist_ok=True)
         if self._withFs:
-            header_file = self.header_path / "arm1_fs.hpp"
+            header_file = self.header_path / "arm1_fs2.hpp"
             with open(header_file, "w") as f:
                 f.write("#pragma once\n\n")
-                f.write("namespace Arm1Config {\n\n")
-                f.write(f"constexpr float J1zz_hat = {self.arm1_params["J1zz_hat"]:.4f};\n\n")
-                f.write(f"constexpr float b1 = {self.arm1_params["b1"]:.4f}; \n\n")
-                f.write(f"constexpr float fs1 = {self.arm1_params["fs1"]:.4f};\n\n")
-                f.write(f"constexpr float L_1 = {self.arm1_params["L_1"]:.4f};\n\n")
+                f.write("namespace Arm1Fs2Config {\n\n")
+                f.write(f"constexpr float J1zz_hat = {self.arm1_params["J1zz_hat"]:.6g};\n\n")
+                f.write(f"constexpr float b1 = {self.arm1_params["b1"]:.6g}; \n\n")
+                f.write(f"constexpr float fs1 = {self.arm1_params["fs1"]:.6g};\n\n")
+                f.write(f"constexpr float L_1 = {self.arm1_params["L_1"]:.6g};\n\n")
+                f.write(f"constexpr float sigma_a1 = {self.arm1_params["sigma_a1"]:.6g};\n\n")
                 f.write("} // namespace Arm1Config\n")
-            header_file = self.header_path / "arm2_fs.hpp"
+            header_file = self.header_path / "arm2_fs2.hpp"
             with open(header_file, "w") as f:
                 f.write("#pragma once\n\n")
-                f.write("namespace Arm2Config {\n\n")
-                f.write(f"constexpr float J2zz_hat = {self.arm2_params["J2zz_hat"]:.4f};\n\n")
-                f.write(f"constexpr float J2yy_hat = {self.arm2_params["J2yy_hat"]:.4f};\n\n")
-                f.write(f"constexpr float J2xx = {self.arm2_params["J2xx"]:.4f};\n\n")
-                f.write(f"constexpr float b2 = {self.arm2_params["b2"]:.4f}; \n\n")
-                f.write(f"constexpr float m2 = {self.arm2_params["m2"]:.4f};\n\n")
-                f.write(f"constexpr float l2 = {self.arm2_params["l2"]:.4f};\n\n")
-                f.write(f"constexpr float L_2 = {self.arm2_params["L_2"]:.4f};\n\n")
-                f.write(f"constexpr float fs2 = {self.arm2_params["fs2"]:.4f};\n\n")
+                f.write("namespace Arm2Fs2Config {\n\n")
+                f.write(f"constexpr float J2zz_hat = {self.arm2_params["J2zz_hat"]:.6g};\n\n")
+                f.write(f"constexpr float J2yy_hat = {self.arm2_params["J2yy_hat"]:.6g};\n\n")
+                f.write(f"constexpr float J2xx = {self.arm2_params["J2xx"]:.6g};\n\n")
+                f.write(f"constexpr float b2 = {self.arm2_params["b2"]:.6g}; \n\n")
+                f.write(f"constexpr float m2 = {self.arm2_params["m2"]:.6g};\n\n")
+                f.write(f"constexpr float l2 = {self.arm2_params["l2"]:.6g};\n\n")
+                f.write(f"constexpr float L_2 = {self.arm2_params["L_2"]:.6g};\n\n")
+                f.write(f"constexpr float fs2 = {self.arm2_params["fs2"]:.6g};\n\n")
+                f.write(f"constexpr float fs2_k = {self.arm2_params.get('fs2_k', DEFAULT_FS2_K):.6g};\n\n")
+                f.write(f"constexpr float sigma_a2 = {self.arm2_params["sigma_a2"]:.6g};\n\n")
                 f.write("} // namespace Arm2Config\n")
         else:
             header_file = self.header_path / "arm1.hpp"
             with open(header_file, "w") as f:
                 f.write("#pragma once\n\n")
                 f.write("namespace Arm1Config {\n\n")
-                f.write(f"constexpr float J1zz_hat = {self.arm1_params["J1zz_hat"]:.4f};\n\n")
-                f.write(f"constexpr float b1 = {self.arm1_params["b1"]:.4f}; \n\n")
-                f.write(f"constexpr float fs1 = {self.arm1_params["fs1"]:.4f};\n\n")
-                f.write(f"constexpr float L_1 = {self.arm1_params["L_1"]:.4f};\n\n")
+                f.write(f"constexpr float J1zz_hat = {self.arm1_params["J1zz_hat"]:.6g};\n\n")
+                f.write(f"constexpr float b1 = {self.arm1_params["b1"]:.6g}; \n\n")
+                f.write(f"constexpr float fs1 = {self.arm1_params["fs1"]:.6g};\n\n")
+                f.write(f"constexpr float L_1 = {self.arm1_params["L_1"]:.6g};\n\n")
+                f.write(f"constexpr float sigma_a1 = {self.arm1_params["sigma_a1"]:.6g};\n\n")
                 f.write("} // namespace Arm1Config\n")
             header_file = self.header_path / "arm2.hpp"
             with open(header_file, "w") as f:
                 f.write("#pragma once\n\n")
                 f.write("namespace Arm2Config {\n\n")
-                f.write(f"constexpr float J2zz_hat = {self.arm2_params["J2zz_hat"]:.4f};\n\n")
-                f.write(f"constexpr float J2yy_hat = {self.arm2_params["J2yy_hat"]:.4f};\n\n")
-                f.write(f"constexpr float J2xx = {self.arm2_params["J2xx"]:.4f};\n\n")
-                f.write(f"constexpr float b2 = {self.arm2_params["b2"]:.4f}; \n\n")
-                f.write(f"constexpr float m2 = {self.arm2_params["m2"]:.4f};\n\n")
-                f.write(f"constexpr float l2 = {self.arm2_params["l2"]:.4f};\n\n")
-                f.write(f"constexpr float L_2 = {self.arm2_params["L_2"]:.4f};\n\n")
+                f.write(f"constexpr float J2zz_hat = {self.arm2_params["J2zz_hat"]:.6g};\n\n")
+                f.write(f"constexpr float J2yy_hat = {self.arm2_params["J2yy_hat"]:.6g};\n\n")
+                f.write(f"constexpr float J2xx = {self.arm2_params["J2xx"]:.6g};\n\n")
+                f.write(f"constexpr float b2 = {self.arm2_params["b2"]:.6g}; \n\n")
+                f.write(f"constexpr float m2 = {self.arm2_params["m2"]:.6g};\n\n")
+                f.write(f"constexpr float l2 = {self.arm2_params["l2"]:.6g};\n\n")
+                f.write(f"constexpr float L_2 = {self.arm2_params["L_2"]:.6g};\n\n")
+                f.write(f"constexpr float sigma_a2 = {self.arm2_params["sigma_a2"]:.6g};\n\n")
                 f.write("} // namespace Arm2Config\n")
 
         print(f"Wrote {self.header_path}")
@@ -506,6 +520,7 @@ class FurataAnalyzer:
         fs2 = 0.0
         if 'fs2' in self.arm2_params.keys():
             fs2 = self.arm2_params['fs2']
+        fs2_k = self.arm2_params.get('fs2_k', DEFAULT_FS2_K)  # tanh sharpness, must match the k fs2 was fit with
 
         # Derivative
         gamma_1 = J1zz_hat + m2*(L1**2) + J2yy_hat*(np.sin(t2)**2) + J2xx*(np.cos(t2)**2)
@@ -514,7 +529,7 @@ class FurataAnalyzer:
                           [gamma_2, J2zz_hat]])
 
         phi_1 = tau_hat + m2*L1*l2*np.sin(t2)*(t2d**2) - t1d*t2d*np.sin(2*t2)*(J2yy_hat - J2xx) - b1*t1d
-        phi_2 = 0.5*(t1d**2)*np.sin(2*t2)*(J2yy_hat - J2xx) - b2*t2d - g*m2*l2*np.sin(t2) - fs2*np.tanh(100*t2d)
+        phi_2 = 0.5*(t1d**2)*np.sin(2*t2)*(J2yy_hat - J2xx) - b2*t2d - g*m2*l2*np.sin(t2) - fs2*np.tanh(fs2_k*t2d)
         Phi = np.array([phi_1, phi_2])
 
         accel = np.linalg.solve(Gamma, Phi)
@@ -685,6 +700,7 @@ class FurataAnalyzer:
         fs2 = 0.0
         if 'fs2' in self.arm2_params.keys():
             fs2 = self.arm2_params['fs2']
+        fs2_k = self.arm2_params.get('fs2_k', DEFAULT_FS2_K)  # tanh sharpness, must match the k fs2 was fit with
 
         for run_list in self.runs_dict.values():
             for run in run_list:
@@ -738,7 +754,7 @@ class FurataAnalyzer:
                 G = g*m2*l2
 
                 y1 = tau_hat - t1dd*P0p - t2dd*C*np.cos(t2) + C*np.sin(t2)*(t2d**2) - b1*t1d
-                y2 = -t1dd*C*np.cos(t2) - t2dd*J2zz_hat - b2*t2d - G*np.sin(t2) - fs2*np.tanh(100*t2d)
+                y2 = -t1dd*C*np.cos(t2) - t2dd*J2zz_hat - b2*t2d - G*np.sin(t2) - fs2*np.tanh(fs2_k*t2d)
                 y_blocks.append(np.concatenate([y1, y2]))                            # RHS
 
                 if debug:
@@ -803,6 +819,7 @@ class FurataAnalyzer:
         fs2 = 0.0
         if 'fs2' in self.arm2_params.keys():
             fs2 = self.arm2_params['fs2']
+        fs2_k = self.arm2_params.get('fs2_k', DEFAULT_FS2_K)  # tanh sharpness, must match the k fs2 was fit with
 
         for run_list in self.runs_dict.values():
             for run in run_list:
@@ -858,7 +875,7 @@ class FurataAnalyzer:
                 G = g*m2*l2
 
                 y1 = tau_hat - t1dd*P0p - t2dd*C*np.cos(t2) + C*np.sin(t2)*(t2d**2) - b1*t1d
-                y2 = -t1dd*C*np.cos(t2) - t2dd*J2zz_hat - b2*t2d - G*np.sin(t2) - fs2*np.tanh(100*t2d)
+                y2 = -t1dd*C*np.cos(t2) - t2dd*J2zz_hat - b2*t2d - G*np.sin(t2) - fs2*np.tanh(fs2_k*t2d)
                 y_blocks.append(np.concatenate([y1, y2]))                            # RHS
 
                 if debug:
@@ -925,6 +942,7 @@ class FurataAnalyzer:
         J2xx = self.arm2_params["J2xx"]
         g = 9.81  # [m/s^2]
         fs2 = self.arm2_params.get("fs2", 0.0)
+        fs2_k = self.arm2_params.get("fs2_k", DEFAULT_FS2_K)
 
         for run_list in self.runs_dict.values():
             for run in run_list:
@@ -979,7 +997,7 @@ class FurataAnalyzer:
                 G = g*m2*l2
 
                 y1 = tau_hat - t1dd*P0p - t2dd*C*np.cos(t2) + C*np.sin(t2)*(t2d**2) - b1*t1d
-                y2 = -t1dd*C*np.cos(t2) - t2dd*J2zz_hat - b2*t2d - G*np.sin(t2) - fs2*np.tanh(100*t2d)
+                y2 = -t1dd*C*np.cos(t2) - t2dd*J2zz_hat - b2*t2d - G*np.sin(t2) - fs2*np.tanh(fs2_k*t2d)
                 y_blocks.append(np.concatenate([y1, y2]))
 
                 if debug:
@@ -1437,8 +1455,12 @@ class FurataAnalyzer:
 
         sc_t1, sc_e1, t_line1, rmse_line1 = _accel_agg(pooled_t1dd)
         sc_t2, sc_e2, t_line2, rmse_line2 = _accel_agg(pooled_t2dd)
-        print(f"Overall accel RMSE: motor {np.sqrt(np.mean(sc_e1**2)):.3f}, "
-              f"pendulum {np.sqrt(np.mean(sc_e2**2)):.3f} (rad/s^2)")
+
+        # Save RSME for use in Kalman Filters
+        self.arm1_params["sigma_a1"] = float(np.sqrt(np.mean(sc_e1**2)))
+        self.arm2_params["sigma_a2"] = float(np.sqrt(np.mean(sc_e2**2)))
+        print(f"Overall accel RMSE: motor {self.arm1_params['sigma_a1']:.3f}, "
+              f" pendulum {self.arm2_params['sigma_a2']:.3f} (rad/s^2)")
 
         # --- Fig 1: MOTOR ---
         fig1, axs = plt.subplots(2, 1, figsize=(12, 7.5))
@@ -1527,12 +1549,13 @@ class FurataAnalyzer:
         J2yy = self.arm2_params["J2yy_hat"]; J2xx = self.arm2_params["J2xx"]; J2zz = self.arm2_params["J2zz_hat"]
         m2 = self.arm2_params["m2"]; l2 = self.arm2_params["l2"]; b2 = self.arm2_params["b2"]
         fs2 = self.arm2_params.get("fs2", 0.0); g = 9.81
+        fs2_k = self.arm2_params.get("fs2_k", DEFAULT_FS2_K)
 
         s, c, s2 = np.sin(t2), np.cos(t2), np.sin(2 * t2)
         g1 = J1 + m2 * L1**2 + J2yy * s**2 + J2xx * c**2
         g2 = m2 * L1 * l2 * c
         p1 = tau + m2 * L1 * l2 * s * t2d**2 - t1d * t2d * s2 * (J2yy - J2xx) - b1 * t1d
-        p2 = 0.5 * t1d**2 * s2 * (J2yy - J2xx) - b2 * t2d - g * m2 * l2 * s - fs2 * np.tanh(100 * t2d)
+        p2 = 0.5 * t1d**2 * s2 * (J2yy - J2xx) - b2 * t2d - g * m2 * l2 * s - fs2 * np.tanh(fs2_k * t2d)
 
         det = g1 * J2zz - g2**2
         a1 = (J2zz * p1 - g2 * p2) / det
@@ -1819,6 +1842,7 @@ if __name__ == "__main__":
     header_path = "/Users/trevorperey/Desktop/PersonalProjects/ros2_odrive_personal/Teensy_ODrive_PIO/lib/config/m8325s_furata/"
     one_example = base_path + "sinetau_nocog_motoronly_001/logs_20260823_211700.pkl"
 
+    """ NO FS2"""
     analyzer = FurataAnalyzer(cog_path, tau_filter_bw=25)
     analyzer.load_params_from_configs(config_path=config_path, withFs=False)
     analyzer.add_all_logs(base_path, identifier="all")
@@ -1828,8 +1852,9 @@ if __name__ == "__main__":
     ### LINEAR FIT ###
     print("-----Linear (with J1)-----")
     result = analyzer.fit_linear_combo(debug=False, filter_bw = 25)
+    analyzer.plot_run_error_horizons(debug=False)
     analyzer.store_params_to_configs(header_path=header_path)
-    #analyzer.simulate_runs()
+    #analyzer.simulate_runs(debug)
 
     # Generate and save LQR gains
     tau_max = 1.5               # [N-m]

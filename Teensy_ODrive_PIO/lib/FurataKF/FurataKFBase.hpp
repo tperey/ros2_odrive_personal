@@ -60,8 +60,8 @@ struct FurataParams {
     float b2;         // [N m s/rad] pendulum viscous damping
     float m2;         // [kg]        pendulum mass
     float l2;         // [m]         pivot -> pendulum COM
-    float fs2 = 0.0;  // [N-m]       static friction. Default to zero.
-    float fs2_k = 100.0;
+    float fs2 = 0.0f;  // [N-m]       static friction. Default to zero.
+    float fs2_k = 10.0f;
 
     float g = 9.81f;  // [m/s^2]
 };

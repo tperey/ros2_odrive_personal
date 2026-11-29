@@ -24,7 +24,7 @@ TEENSY_PID = 0x0483
 # Expect [0xAA] [0x55] [t] [pos] [vel] [iq_set] [iq_measured] [tau_target] [tau_actual] [cmd] {[pend pos] [pend vel] [pend acc]} [checksum]
 PACKET_BASE = 35  # SINGLE_TEL_PCKT_SIZE
 PACKET_PEND = 47
-PACKET_FULL = 45
+PACKET_FULL = 53  # FURATA_TEL_PKCT_SIZE
 
 BUF_SIZE_WARNING = 525  # Behind by 3x cycles of 5 packets (of 35 bits)
 
@@ -106,6 +106,8 @@ class LoggerNode(Node):
             'pend_acc': [],
             'sm_state': [],
             'sm_fault': [],
+            't1_meas': [],
+            't2_meas': [],
         }
 
         self._logTime = logTime
@@ -184,10 +186,14 @@ class LoggerNode(Node):
                     iq_act_bits = self._buf[32:36]
                     tau_set_bits = self._buf[36:40]
                     tau_act_bits = self._buf[40:44]
+                    t1_meas_bits = self._buf[44:48]
+                    t2_meas_bits = self._buf[48:52]
                     pend_acc_bits = bytearray(4)
                 else: 
                     sm_state_bits = bytearray(1)
                     sm_fault_bits = bytearray(1)
+                    t1_meas_bits = bytearray(4)
+                    t2_meas_bits = bytearray(4)
                     pos_bits = self._buf[6:10]
                     vel_bits = self._buf[10:14]
                     iq_set_bits = self._buf[14:18]
@@ -218,6 +224,8 @@ class LoggerNode(Node):
                 pend_acc = struct.unpack('<f', pend_acc_bits)[0]
                 sm_state = int.from_bytes(sm_state_bits, byteorder='little', signed=False)
                 sm_fault = int.from_bytes(sm_fault_bits, byteorder='little', signed=False)
+                t1_meas = struct.unpack('<f', t1_meas_bits)[0]
+                t2_meas = struct.unpack('<f', t2_meas_bits)[0]
 
                 # Compute checksum
                 checksum = self._buf[self._packet_size-1]
@@ -225,7 +233,8 @@ class LoggerNode(Node):
                             sum(iq_set_bits) + sum(iq_act_bits) + sum(tau_set_bits) + 
                             sum(tau_act_bits) + sum(cmd_bits) +
                             sum(pend_pos_bits) + sum(pend_vel_bits) + sum(pend_acc_bits) +
-                            sum(sm_state_bits) + sum(sm_fault_bits)) & 0xFF
+                            sum(sm_state_bits) + sum(sm_fault_bits) +
+                            sum(t1_meas_bits) + sum(t2_meas_bits)) & 0xFF
                 if cs_calc != checksum:
                     self.get_logger().warn("+++Checksum mismatch, discarding packet")
                     self._buf = self._buf[1:]  # discard first byte and retry
@@ -235,7 +244,8 @@ class LoggerNode(Node):
 
                 # Update latest
                 cur_telemetry = [t_ms, pos, vel, iq_set, iq_act, tau_set, tau_act, cmd,
-                                 pend_pos, pend_vel, pend_acc, sm_state, sm_fault]
+                                 pend_pos, pend_vel, pend_acc, sm_state, sm_fault,
+                                 t1_meas, t2_meas]
                 with self.lock:
                     self.latest_telemetry = cur_telemetry
 
@@ -277,10 +287,11 @@ class LoggerNode(Node):
         msg.pend_pos = value[8]
         msg.pend_vel = value[9]
         msg.pend_acc = value[10]
+        msg.t1_meas = value[13]  # [11], [12] are sm_state/sm_fault (not in msg)
+        msg.t2_meas = value[14]
 
         self.publisher.publish(msg)
 
-    # TODO: implement log saving
     def save_plot_log(self, save_dir='logs'):
         """
         Save telemetry data and generate plots

@@ -121,9 +121,11 @@ struct FurataTelemetry {
     uint8_t sm_fault    = 0;      // FaultCode enum
     float   tau_cmd  = 0.0f;   // [N-m] asked for by the active state
     float   x_hat[4] = {};     // [t1, dt2, t1d, t2d]
+    float   t1_meas  = 0.0f;   // [rad] raw ODrive pos (what the KF saw)
+    float   t2_meas  = 0.0f;   // [rad] raw pendulum encoder, 0 = hanging (what the KF saw)
 };
-// 2 header + 4 t_ms + 1 state + 1 fault + 9 floats * 4 + 1 checksum
-#define FURATA_TEL_PKCT_SIZE 45
+// 2 header + 4 t_ms + 1 state + 1 fault + 11 floats * 4 + 1 checksum
+#define FURATA_TEL_PKCT_SIZE 53
 void sendTelemetry_furata(const FurataTelemetry& tel);
 
 #endif

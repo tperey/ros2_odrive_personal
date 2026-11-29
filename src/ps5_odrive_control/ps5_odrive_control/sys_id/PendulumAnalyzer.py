@@ -36,6 +36,11 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import json
 
+# From CAD, not identifiable
+J2XX_CAD = 4.167e-05
+
+DEFAULT_K = 10.0 # Best results so far
+
 class PendulumAnalyzer:
 
     def __init__(self, log_path):
@@ -301,7 +306,7 @@ class PendulumAnalyzer:
             out[i + 1] = state[0]
         return out
 
-    def fit_fs_nonlinear(self, mgl, J0, b0, fs0, omega0=0.0, k=10):
+    def fit_fs_nonlinear(self, mgl, J0, b0, fs0, omega0=0.0, k=DEFAULT_K):
         """
         mgl: known gravity term
         J0: initial inertia guess
@@ -333,7 +338,7 @@ class PendulumAnalyzer:
         )
         return result
 
-    def test_fs_fit(self, J, b, mgl, f_s, k = 10):
+    def test_fs_fit(self, J, b, mgl, f_s, k = DEFAULT_K):
         """ For each run, copmare actual to forward simulation """
         self._generate_runs()
         for t, theta in self.runs:
@@ -365,7 +370,7 @@ class PendulumAnalyzer:
             plt.show()
 
     """ Save results """
-    def save_linear_params(self, J, b, m, l, L_tot, f_s = 0.0):
+    def save_linear_params(self, J, b, m, l, L_tot, f_s = 0.0, fs2_k = None):
         self.pend_params = {
             "J2zz_hat": J,
             "b2": b,
@@ -375,10 +380,14 @@ class PendulumAnalyzer:
         }
 
         if f_s:
+            if fs2_k is None:
+                raise ValueError("fs2_k (the tanh k used to fit f_s) is required when saving f_s")
             self.pend_params['fs2'] = f_s
+            self.pend_params['fs2_k'] = fs2_k  # FurataAnalyzer + UKF must use the same k
 
     def output_configs(self, config_path, header_path):
         # JSON (for Python scripts)
+        self.pend_params["J2xx"] = J2XX_CAD
         self.config_folder = Path(config_path)
         self.config_folder.mkdir(parents=True, exist_ok=True)
         self.motor_json = self.config_folder / "arm2.json"
@@ -391,36 +400,40 @@ class PendulumAnalyzer:
         with open(header_file, "w") as f:
             f.write("#pragma once\n\n")
             f.write("namespace Arm2Config {\n\n")
-            f.write(f"constexpr float J2zz_hat = {self.pend_params["J2zz_hat"]:.4f};\n\n")
-            f.write(f"constexpr float b2 = {self.pend_params["b2"]:.4f}; \n\n")
-            f.write(f"constexpr float m2 = {self.pend_params["m2"]:.4f};\n\n")
-            f.write(f"constexpr float l2 = {self.pend_params["l2"]:.4f};\n\n")
-            f.write(f"constexpr float L_2 = {self.pend_params["L_2"]:.4f};\n\n")
+            f.write(f"constexpr float J2zz_hat = {self.pend_params["J2zz_hat"]:.6g};\n\n")
+            f.write(f"constexpr float J2xx = {J2XX_CAD:.6g};\n\n")
+            f.write(f"constexpr float b2 = {self.pend_params["b2"]:.6g}; \n\n")
+            f.write(f"constexpr float m2 = {self.pend_params["m2"]:.6g};\n\n")
+            f.write(f"constexpr float l2 = {self.pend_params["l2"]:.6g};\n\n")
+            f.write(f"constexpr float L_2 = {self.pend_params["L_2"]:.6g};\n\n")
             f.write("} // namespace Arm2Config\n")
 
         print(f"Wrote {self.header_path}")
 
     def output_fs_configs(self, config_path, header_path):
         # JSON (for Python scripts)
+        self.pend_params["J2xx"] = J2XX_CAD
         self.config_folder = Path(config_path)
         self.config_folder.mkdir(parents=True, exist_ok=True)
-        self.motor_json = self.config_folder / "arm2_fs.json"
+        self.motor_json = self.config_folder / "arm2_fs2.json"
         self.motor_json.write_text(json.dumps(self.pend_params, indent=2))
 
         # HEADERS (for CPP scripts)
         self.header_path = Path(header_path)
         self.header_path.mkdir(parents=True, exist_ok=True)
-        header_file = self.header_path / "arm2_fs.hpp"
+        header_file = self.header_path / "arm2_fs2.hpp"
         with open(header_file, "w") as f:
             f.write("#pragma once\n\n")
-            f.write("namespace Arm2Config {\n\n")
-            f.write(f"constexpr float J2zz_hat = {self.pend_params["J2zz_hat"]:.4f};\n\n")
-            f.write(f"constexpr float b2 = {self.pend_params["b2"]:.4f}; \n\n")
-            f.write(f"constexpr float m2 = {self.pend_params["m2"]:.4f};\n\n")
-            f.write(f"constexpr float l2 = {self.pend_params["l2"]:.4f};\n\n")
-            f.write(f"constexpr float L_2 = {self.pend_params["L_2"]:.4f};\n\n")
-            f.write(f"constexpr float fs2 = {self.pend_params["fs2"]:.4f};\n\n")
-            f.write("} // namespace Arm2Config\n")
+            f.write("namespace Arm2Fs2Config {\n\n")
+            f.write(f"constexpr float J2zz_hat = {self.pend_params["J2zz_hat"]:.6g};\n\n")
+            f.write(f"constexpr float J2xx = {J2XX_CAD};\n\n")
+            f.write(f"constexpr float b2 = {self.pend_params["b2"]:.6g}; \n\n")
+            f.write(f"constexpr float m2 = {self.pend_params["m2"]:.6g};\n\n")
+            f.write(f"constexpr float l2 = {self.pend_params["l2"]:.6g};\n\n")
+            f.write(f"constexpr float L_2 = {self.pend_params["L_2"]:.6g};\n\n")
+            f.write(f"constexpr float fs2 = {self.pend_params["fs2"]:.6g};\n\n")
+            f.write(f"constexpr float fs2_k = {self.pend_params['fs2_k']:.6g};\n\n")
+            f.write("} // namespace Arm2Fs2Config\n")
 
         print(f"Wrote {self.header_path}")
 
@@ -452,27 +465,26 @@ if __name__ == "__main__":
 
     # print("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
 
-    # """ Non-linear fit """
-    # nonlinear_fit = analyzer.fit_nonlinear((m*g*l), 1e-4, 1e-4, 0.0)
+    """ Non-linear fit """
+    nonlinear_fit = analyzer.fit_nonlinear((m*g*l), 1e-4, 1e-4, 0.0)
 
-    # J_n_fit, b_n_fit = nonlinear_fit.x
-    # print(f"Result of NON-Linear Method: J = {J_n_fit}, b = {b_n_fit}")
+    J_n_fit, b_n_fit = nonlinear_fit.x
+    print(f"Result of NON-Linear Method: J = {J_n_fit}, b = {b_n_fit}")
 
-    # #analyzer.test_fit(J_n_fit, b_n_fit, (m*g*l))
+    #analyzer.test_fit(J_n_fit, b_n_fit, (m*g*l))
 
-    # print("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
+    print("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
 
-    # # Save results
-    # L_2 = (150.83186 - 3)/1000.0
-    # analyzer.save_linear_params(J_n_fit, b_n_fit, m, l, L_2)
-    # savebase_path = "/Users/trevorperey/Desktop/PersonalProjects/ros2_odrive_personal/"
-    # config_path = savebase_path + "config/m8325s_furata/"
-    # header_path = savebase_path + "Teensy_ODrive_PIO/lib/config/m8325s_furata/"
-    # analyzer.output_configs(config_path, header_path)
+    # Save results
+    L_2 = (150.83186 - 3)/1000.0
+    analyzer.save_linear_params(J_n_fit, b_n_fit, m, l, L_2)
+    savebase_path = "/Users/trevorperey/Desktop/PersonalProjects/ros2_odrive_personal/"
+    config_path = savebase_path + "config/m8325s_furata/"
+    header_path = savebase_path + "Teensy_ODrive_PIO/lib/config/m8325s_furata/"
+    analyzer.output_configs(config_path, header_path)
 
     """ Non-linear fit, with friction """
-    k_to_use = 10
-    fs_nonlinear_fit = analyzer.fit_fs_nonlinear((m*g*l), 1e-4, 1e-4, 0.001, 0.0, k_to_use)
+    fs_nonlinear_fit = analyzer.fit_fs_nonlinear((m*g*l), 1e-4, 1e-4, 0.001, 0.0, DEFAULT_K)
 
     Jnfs_fit, bnfs_fit, fs_fit = fs_nonlinear_fit.x
     print(f"Result of Nonlinear method WITH FRICTION: J = {Jnfs_fit}, b = {bnfs_fit}, fs = {fs_fit}")
@@ -481,10 +493,10 @@ if __name__ == "__main__":
     
     # Save results
     L_2 = (150.83186 - 3)/1000.0
-    analyzer.save_linear_params(Jnfs_fit, bnfs_fit, m, l, L_2, fs_fit)
+    analyzer.save_linear_params(Jnfs_fit, bnfs_fit, m, l, L_2, fs_fit, fs2_k=DEFAULT_K)
     savebase_path = "/Users/trevorperey/Desktop/PersonalProjects/ros2_odrive_personal/"
     config_path = savebase_path + "config/m8325s_furata/"
     header_path = savebase_path + "Teensy_ODrive_PIO/lib/config/m8325s_furata/"
     analyzer.output_fs_configs(config_path, header_path)
 
-    analyzer.test_fs_fit(Jnfs_fit, bnfs_fit, (m*g*l), fs_fit, k_to_use)
+    analyzer.test_fs_fit(Jnfs_fit, bnfs_fit, (m*g*l), fs_fit, DEFAULT_K)
