@@ -1106,7 +1106,7 @@ void read_current_odrv0_health(OdriveHealth& out) {
   out.ms_since_heartbeat = millis() - odrv0_user_data.last_heartbeat_ms;
 }
 
-void sendTelemetry_furata(const FurataTelemetry& tel) {
+void sendTelemetry_furata(const FurataTelemetry& tel, bool useOdrvVel) {
   // BUILD and write one FURATA_TEL_PKCT_SIZE packet. Do NOT poll and do NOT
   // touch the received_* flags -- read the cached last_* values (the SM polled this tick).
   //
@@ -1155,9 +1155,13 @@ void sendTelemetry_furata(const FurataTelemetry& tel) {
 
   memcpy(&packet[8], &tel.tau_cmd, 4); // CMD'd torque (pre feedfwd and clipping)
 
+  /* State estaimte*/
+
   float x_hat[4]; // State estimate
   memcpy(x_hat, tel.x_hat, sizeof(tel.x_hat));
-  x_hat[2] = -kTwoPi*odrv0_user_data.last_feedback.Vel_Estimate;  // Use Odrive vel estimate, since this is friction_comp basis.
+  if (useOdrvVel) {
+      x_hat[2] = -kTwoPi*odrv0_user_data.last_feedback.Vel_Estimate;  // Use Odrive vel estimate
+  }
   memcpy(&packet[12], x_hat, 16); // State estimate
 
   memcpy(&packet[28], &cur_Iq_Setpoint, 4); // Most recent reported currents/torques

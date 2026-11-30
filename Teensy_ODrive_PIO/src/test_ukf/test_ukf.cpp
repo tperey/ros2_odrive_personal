@@ -98,7 +98,7 @@ void setup() {
     furata_encoder.write(0);
     poll_telemetry();
     convert_current_odrv0_feedback(odrive_feedback);
-    x0[1] = odrive_feedback.pos_rad; // Seed with startup absolute value
+    x0[0] = odrive_feedback.pos_rad; // Seed with startup absolute value
     furata_ukf.reset(x0, P0); // Confirm initialized
 
     t_prev = micros();
@@ -111,12 +111,12 @@ void loop() {
         // Enforce 1 Khz Loop
         uint32_t now = micros();
         if ( (now-t_prev) > (uint32_t) (dt_s * 1e6)) {
-            // Change to simulate other torque inputs. i.e. sine
-            float amp = 0.1;  // [N-m]
-            float sine_freq = 2.0f; // Freq of commanded wave in Hz
-            float t = 0.001 * millis();
-            float phase = t * (2*FurataKFBase::kPi) * sine_freq;
-            tau_setpoint = amp*sinf(phase); // 0.0; 
+            // // Change to simulate other torque inputs. i.e. sine
+            // float amp = 0.1;  // [N-m]
+            // float sine_freq = 2.0f; // Freq of commanded wave in Hz
+            // float t = 0.001 * millis();
+            // float phase = t * (2*FurataKFBase::kPi) * sine_freq;
+            tau_setpoint = 0.0; // amp*sinf(phase);
 
             // Command, and poll
             command_odrv0_torque(tau_setpoint);  

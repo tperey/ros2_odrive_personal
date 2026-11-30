@@ -126,6 +126,6 @@ struct FurataTelemetry {
 };
 // 2 header + 4 t_ms + 1 state + 1 fault + 11 floats * 4 + 1 checksum
 #define FURATA_TEL_PKCT_SIZE 53
-void sendTelemetry_furata(const FurataTelemetry& tel);
+void sendTelemetry_furata(const FurataTelemetry& tel, bool useOdrvVel = false);
 
 #endif
