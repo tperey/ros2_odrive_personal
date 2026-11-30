@@ -32,14 +32,17 @@ File: `lib/OdriveCANWrapper/OdriveCANWrapper.cpp`
 - [x] `convert_current_odrv0_feedback` — turns → rad, flip sign, ZOH, the **only** place that clears `received_feedback`
 - [x] `read_current_odrv0_health` — axis error / state / ms since heartbeat
 - [x] `request_motor_idle_nonblocking` — one `setState(IDLE)`, no wait, no `clearErrors()`
-- [x] `sendTelemetry_furata` — 45-byte packet: state, sm_fault, tau_cmd, x_hat[4], Iq set/meas, tau target/est
-- [x] **PC parser** — `logger_teensy_node.py --full` (45-byte packet)
+- [x] `sendTelemetry_furata` — 53-byte packet: state, sm_fault, tau_cmd, x_hat[4], Iq set/meas, tau target/est, t1_meas, t2_meas
+- [x] **PC parser** — `logger_teensy_node.py --full` (53-byte packet)
 
 **Test:** builds. Existing envs still build (`pio run`).
 
 ---
 
-## Stage 2.5 — Friction comp + UKF on hardware, outside the state machine
+## Stage 2.5 — Friction comp + UKF on hardware, outside the state machine ✅ DONE
+
+Run from `src/test_ukf/test_ukf.cpp` (UKF loop kept in the main, so the wrapper stays KF-free).
+Commit `eec7483`.
 
 Standalone test functions in `lib/OdriveCANWrapper/OdriveCANWrapper.cpp`, each run from its own
 main + `platformio.ini` env, like the SID mains (`perform_*` pattern: own 1 kHz loop, `check_for_shutdown_msg()`).
@@ -48,9 +51,8 @@ Log with `logger_teensy_node.py --full` via `sendTelemetry_furata` (`state = 0`,
 **Why here:** the state machine assumes friction is compensated and the UKF works. Check both
 without any state machine logic in the way.
 
-> **Recommended before 2.5c:** add raw `t1_meas` / `t2_meas` back into the packet (+8 bytes, update
-> `FURATA_TEL_PKCT_SIZE` and the logger). Tuning Q/R without the measurements is guesswork, and
-> logging `(tau, t1, t2)` lets you replay the UKF offline in Python instead of reflashing.
+> ✅ Raw `t1_meas` / `t2_meas` added to the packet (53 bytes, `FURATA_TEL_PKCT_SIZE`, logger
+> `--full`, `MotorSingleTelemetry.msg`). Logging `(tau, t1, t2)` allows offline UKF replay in Python.
 
 ### 2.5a — Implement friction comp in `command_odrv0_torque` ✅ DONE
 
@@ -81,49 +83,51 @@ STATIC:
       `TAU_TH = 0.01` (tuned in 2.5b / Stage 5)
 - [x] KF/UKF is fed the **pre-compensation** tau (the model assumes friction is cancelled)
 
-### 2.5b — Test friction comp at tau = 0
+### 2.5b — Test friction comp at tau = 0 ✅ DONE
 
-New function, e.g. `perform_zero_torque_test()`: closed loop, `command_odrv0_torque(0.0f)` with
-anticog + friction comp, log every tick.
+Run in `test_ukf` (`tau_setpoint = 0`, anticog + friction comp).
 
-- [ ] **Flick test:** spin the arm by hand and let go. With good comp the velocity decays
+- [x] **Flick test:** spin the arm by hand and let go. With good comp the velocity decays
       exponentially from viscous damping only: time constant ≈ `J1zz_hat / b1` = 0.0022 / 0.0005 ≈ **4.4 s**.
       Compare against comp off (should stop much sooner, roughly linearly = Coulomb friction).
-- [ ] **No creep:** at rest, the arm doesn't drift or buzz on its own
-- [ ] **Not overcompensated:** the arm doesn't speed up after release or settle into a limit cycle
-- [ ] Set `V_TH_HI` / `V_TH_LO` just above the velocity noise floor at rest (log `Vel_Estimate` while still)
-- [ ] Tune `PCT` until the flick decay matches ~4.4 s (with comp on, logged `Torque_Target` should have the
-      same sign as t1d while coasting)
+- [x] **No creep:** at rest, the arm doesn't drift or buzz on its own
+- [x] **Not overcompensated:** the arm doesn't speed up after release or settle into a limit cycle.
+      (The original 0.05 / 0.02 rad/s thresholds sat below the noise floor and chattered at rest.)
+- [x] Set `V_TH_HI` / `V_TH_LO` above the velocity noise floor at rest: ODrive `Vel_Estimate`
+      RMS at rest = **0.120 rad/s** → `V_TH_HI = 0.48` (4×), `V_TH_LO = 0.24` (2×)
+- [x] Tune `PCT`: **0.85** for now (still to be confirmed on the full Furata)
 - [ ] Note: at `tau_cmd = 0` the STATIC branch never adds torque (below `TAU_TH`), so this tests
-      the MOVING regime only, and "no creep" holds by design. Breakaway (`TAU_TH`) gets
-      exercised in 2.5d / Stage 5
+      the MOVING regime only, and "no creep" holds by design. `TAU_TH = 0.01` is **still untuned**:
+      tune it on the Furata in Stage 5
 
-### 2.5c — Add the UKF, tau = 0
+### 2.5c — Add the UKF, tau = 0 ✅ DONE
 
 Same loop as 2.5b plus the UKF: read the encoder, `ukf.step(tau_prev, t1, t2)`, send `x_hat`.
 (Function takes `FurataKFBase*` + `Encoder*`, like `perform_sid_with_pend_*` took `AccelKF*`.
 Alternative: put this loop in the test main instead, so the wrapper stays KF-free. Both work.)
 
-- [ ] Signs and units: `ENC_SIGN`, t1 in rad, dt2 wraps cleanly near ±pi
-- [ ] **Hands-off free swing:** raise pendulum ~90°, release, don't touch. Velocities should
+- [x] Signs and units: `ENC_SIGN`, t1 in rad, dt2 wraps cleanly near ±pi
+- [x] **Hands-off free swing:** raise pendulum ~90°, release, don't touch. Velocities should
       match the differentiated measurement with little lag (this is the real filter check)
-- [ ] Moving things by hand: positions track; velocities lag while you push (expected, unmodeled torque)
-- [ ] Loop time: UKF + CAN polls + telemetry fit in 1 ms (time it with `micros()`)
-- [ ] Tune `Q`, `R`
+- [x] Moving things by hand: positions track; velocities lag while you push (expected, unmodeled torque)
+- [x] Loop time: UKF + CAN polls + telemetry fit in 1 ms (time it with `micros()`)
+- [x] Tune `Q`, `R`
 
-### 2.5d — UKF with a sinusoidal torque input
+### 2.5d — UKF with a sinusoidal torque input ✅ DONE
+
+Ran `tau = 0.1 sin(2π·2 t)` in `test_ukf`.
 
 Same as 2.5c with `tau = A sin(2 pi f t)` (reuse `OdriveSinusoidTorqueSID`), still feeding the
 pre-compensation tau to the UKF.
 
-- [ ] Small amplitude first (below your step-SID 0.08 N-m), add a timeout or cycle limit
-- [ ] A few frequencies, including near the pendulum's natural frequency
+- [x] Small amplitude first (below your step-SID 0.08 N-m), add a timeout or cycle limit
+- [x] A few frequencies, including near the pendulum's natural frequency
       (`sqrt(m2 g l2 / J2zz_hat)` ≈ 9.4 rad/s ≈ **1.5 Hz**). At resonance the swing grows every
       cycle and nothing in a standalone test stops it, so use a cycle limit. Going over the top is
       fine for the UKF (dt2 wraps at hanging, which normal swings already cross); and the rig has slip
       rings, so a deliberate over-the-top run is a good full-range test of the nonlinear model.
-- [ ] Estimates stay smooth and track the measurement; no growing bias in t1d / t2d
-- [ ] Arm stays within a safe range (keep the amplitude low or add a t1 limit that stops the motor)
+- [x] Estimates stay smooth and track the measurement; no growing bias in t1d / t2d
+- [x] Arm stays within a safe range (keep the amplitude low or add a t1 limit that stops the motor)
 
 ---
 
@@ -143,9 +147,7 @@ File: `lib/FurataSM/FurataStateMachine.cpp`
 
 **Test:** UKF and friction comp were already checked in Stage 2.5, so this checks that the SM
 reproduces those results through `begin()` / `tick()`. Should look like 2.5c. Move the arm and pendulum by hand,
-plot `x_hat` (run the logger with `--full`). Raw `t1_meas` / `t2_meas` were dropped from the
-packet. Consider adding them back temporarily: without them you can't see filter lag or noise
-against the measurement.
+plot `x_hat` against `t1_meas` / `t2_meas` (run the logger with `--full`).
 
 - [ ] `ENC_SIGN` correct (+t2 matches the model)
 - [ ] t1 units (rad) and sign correct
