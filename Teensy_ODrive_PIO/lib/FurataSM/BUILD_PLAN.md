@@ -135,20 +135,29 @@ pre-compensation tau to the UKF.
 
 File: `lib/FurataSM/FurataStateMachine.cpp`
 
-- [ ] `begin` — `initialize_singleODCW`, anticog, `_enc.write(0)`, seed filter, enter IDLE
+- [ ] `begin(fcp, cogging_map, anticog_pct)` — `initialize_singleODCW(1, DEFAULT_BAUD, false, false)`
+      (no arming, no PC wait), anticog + friction comp, `_enc.write(0)`, seed filter, enter **BOOT**
 - [ ] `tick` — the fixed skeleton
 - [ ] `_sense` — t1 from ODrive, t2 from encoder (raw, not wrapped)
 - [ ] `_estimate` — `kf.step(_tauPrev, t1, t2)`, `kf.getState(_x)`
 - [ ] `_seedFilterFromMeasurements` — x0 from measurements, P0 from `SMConfig::P0_DIAG`
 - [ ] `_actuate` — saturate, gate with `_motorArmed`, store `_tauPrev`
-- [ ] `_sendTelemetry` — fill `FurataTelemetry`, call `sendTelemetry_furata`
-- [ ] **Temporary:** call `stop_motor_single()` at the end of `begin()` so the axis isn't left in
-      closed loop (`_entry` is still a stub). Remove in Stage 4.
+- [ ] `_sendTelemetry` — fill `FurataTelemetry`, call `sendTelemetry_furata`. **Skip in BOOT.**
+- [ ] **BOOT handshake** (needed now, or the logger never starts and you see no telemetry):
+  - `_readSerialCommands`: the `0x01` byte only, checked before the line buffer.
+    Reply `0x10` in any state and post `HOST_CONNECTED`. Text commands come in Stage 4.
+  - `_checkTransitions`: the single rule BOOT + `HOST_CONNECTED` → IDLE
+  - `_transitionTo`: needed for that one transition (`_entry`/`_exit` can stay stubs)
+- [ ] `furata_balance.cpp`: build `fcp` from `FrictionCompConfig::*`, call
+      `sm.begin(fcp, CoggingConfig::cogging_map, ANTICOG_PCT)`, fix the "blocks until PC handshake" comment
+- ~~Temporary `stop_motor_single()` at the end of `begin()`~~ no longer needed: `begin()` never arms the axis
 
 **Test:** UKF and friction comp were already checked in Stage 2.5, so this checks that the SM
 reproduces those results through `begin()` / `tick()`. Should look like 2.5c. Move the arm and pendulum by hand,
 plot `x_hat` against `t1_meas` / `t2_meas` (run the logger with `--full`).
 
+- [ ] Logger connects: state goes BOOT (4) → IDLE (0); no telemetry before the ack
+- [ ] Restart the logger without rebooting the Teensy → it reconnects
 - [ ] `ENC_SIGN` correct (+t2 matches the model)
 - [ ] t1 units (rad) and sign correct
 - [ ] dt2 wraps cleanly near upright (±pi)
@@ -162,9 +171,10 @@ plot `x_hat` against `t1_meas` / `t2_meas` (run the logger with `--full`).
 
 Files: `lib/FurataSM/FurataStateMachine.cpp`, `src/furata_balance/furata_balance.cpp`
 
-- [ ] `_readSerialCommands` — non-blocking line parser → `CMD_START/STOP/RESET`
+- [ ] `_readSerialCommands` — add the non-blocking line parser → `CMD_START/STOP/RESET` (keep the `0x01` check first)
 - [ ] `_collectEvents` — faults (set `_fault` here, first cause only), thresholds, timer
-- [ ] `_checkTransitions` — ordered `if`s with early `return` = priority (faults → stop → per-state)
+- [ ] `_checkTransitions` — ordered `if`s with early `return` = priority (faults → stop → per-state).
+      Global STOP excludes BOOT; faults still apply in BOOT
 - [ ] `_transitionTo` — `exit(old)` → switch → `entry(new)`
 - [ ] `_entry` / `_exit` — remove the Stage 3 temporary stop
 - [ ] `_during` — return `0` in **every** state for now
@@ -172,6 +182,7 @@ Files: `lib/FurataSM/FurataStateMachine.cpp`, `src/furata_balance/furata_balance
 
 **Test:** walk the whole machine by hand, motor armed but zero torque. Watch `state` / `fault` in telemetry.
 
+- [ ] `stop` in BOOT does nothing; heartbeat loss in BOOT → FAULT
 - [ ] `start` → SWING_UP (rejected if pendulum not hanging still)
 - [ ] lift pendulum up → CAUGHT → BALANCE
 - [ ] let go → FELL → IDLE

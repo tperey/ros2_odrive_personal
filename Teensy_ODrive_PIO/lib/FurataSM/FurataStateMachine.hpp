@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <Encoder.h>
 #include <FurataKFBase.hpp>
+#include <OdriveCANWrapper.hpp>
 
 /*
  * FurataStateMachine -- drives the ODrive Furata pendulum
@@ -17,7 +18,7 @@
  *   The KF and the ODrive wrapper never talk to each other; the SM moves floats.
  *
  * WHO CALLS WHAT
- *   main.setup() --> begin()   once: hardware init, seed filter, _entry(IDLE)
+ *   main.setup() --> begin()   once: hardware init, seed filter, _entry(BOOT). Never blocks on the PC.
  *   main.loop()  --> tick()    every DT, forever
  *                      |-- _transitionTo(next)   only if state changes
  *                      |      |-- _exit(old)
@@ -32,7 +33,7 @@
  *      _transitionTo()       exit(old) -> switch -> entry(new). At most ONE per tick.
  *   5. _during(state)        returns tau for the (possibly new) state
  *   6. _actuate(tau)         saturate, send (only if motor armed), store tau_prev
- *   7. _sendTelemetry()      ALWAYS, last
+ *   7. _sendTelemetry()      last, every tick EXCEPT in BOOT (see BOOT below)
  *
  * RULES
  *   - Only _transitionTo() calls _exit/_entry (plus the one _entry in begin()).
@@ -41,12 +42,26 @@
  * STATES
  *   state     | entry                     | during          | out
  *   ----------+---------------------------+-----------------+------------------------------------
+ *   BOOT      | (nothing: axis already    | tau = 0,        | HOST_CONNECTED -> IDLE
+ *             |  idle from begin())       | NO telemetry    |
  *   IDLE      | stop_motor_single()       | tau = 0         | START (+ hanging-still guard) -> SWING_UP
  *   SWING_UP  | start_motor_single(),     | _swingUpTorque  | CAUGHT -> BALANCE
  *             | reseed KF (blocked 150ms) |                 | SWINGUP_TIMEOUT -> IDLE
  *   BALANCE   | (optional) kf reset       | _lqrTorque      | FELL -> IDLE
  *   FAULT     | non-blocking idle request | tau = 0         | RESET -> IDLE
- *   GLOBAL (checked first, any state): ODRIVE_FAULT / T1_LIMIT -> FAULT,  STOP -> IDLE
+ *   GLOBAL (checked first, any state): ODRIVE_FAULT / T1_LIMIT -> FAULT,  STOP -> IDLE (not from BOOT)
+ *
+ * BOOT -- waiting for the PC logger
+ *   Handshake (logger_teensy_node.py): the PC sends 0x01 every 200 ms until it
+ *   reads a 0x10 byte back, then flushes its input buffer and starts parsing.
+ *   - _readSerialCommands() replies 0x10 to EVERY 0x01, in ANY state (so a
+ *     restarted logger reconnects without rebooting the Teensy), and posts
+ *     HOST_CONNECTED. Only BOOT acts on it; elsewhere it is dropped.
+ *   - 0x01 is a raw byte, not a text line: check it BEFORE the line buffer.
+ *   - NO telemetry in BOOT: the logger treats ANY 0x10 byte as the ack, and a
+ *     float or timestamp in a packet can contain one -> false ack.
+ *   - Sense + estimate still run, so the UKF is settled by the time IDLE starts.
+ *   - Faults still apply (heartbeat lost -> FAULT).
  */
 
 enum class State : uint8_t {
@@ -54,6 +69,7 @@ enum class State : uint8_t {
     SWING_UP = 1,
     BALANCE  = 2,
     FAULT    = 3,
+    BOOT     = 4,   // initial state; appended so logged state numbers don't shift
 };
 
 /*
@@ -78,8 +94,8 @@ enum class State : uint8_t {
  *   _checkTransitions checks rules from most to least important and returns
  *   on the first that fires:
  *       1. ODRIVE_FAULT / T1_LIMIT  -> FAULT       (global)
- *       2. CMD_STOP                 -> IDLE        (global)
- *       3. per-state events         (e.g. CAUGHT, FELL, CMD_START)
+ *       2. CMD_STOP                 -> IDLE        (global, not from BOOT or FAULT)
+ *       3. per-state events         (e.g. HOST_CONNECTED, CAUGHT, FELL, CMD_START)
  *   e.g. CMD_STOP and CAUGHT in the same tick while SWING_UP -> IDLE, not BALANCE.
  *
  * AT MOST ONE TRANSITION PER TICK
@@ -111,6 +127,7 @@ enum class Event : uint8_t {
     SWINGUP_TIMEOUT,   // swing-up took too long
     T1_LIMIT,          // arm angle out of range
     ODRIVE_FAULT,      // axis error or heartbeat lost
+    HOST_CONNECTED,    // serial 0x01 handshake byte from the PC logger
     COUNT              // keep last (must be <= 32)
 };
 
@@ -129,7 +146,7 @@ public:
 
     FurataStateMachine(Encoder& enc, FurataKFBase& kf);
 
-    void begin();   // once, from setup()
+    void begin(const FrictionCompParams& fcp, const float* cogging_map = nullptr, float anticog_percent_to_use = 0.0);   // once, from setup()
     void tick();    // every DT, from loop()
 
     State     state() const { return _state; }
@@ -141,7 +158,7 @@ private:
     FurataKFBase& _kf;
 
     // ---- Machine state ----
-    State     _state        = State::IDLE;
+    State     _state        = State::BOOT;
     FaultCode _fault        = FaultCode::NONE;
     uint32_t  _stateEntryMs = 0;   // millis() at last _entry()
 
@@ -174,7 +191,7 @@ private:
     // ---- Events ----
     void _post(Event e);
     bool _has(Event e) const;
-    void _readSerialCommands();   // non-blocking line parser -> CMD_* events
+    void _readSerialCommands();   // non-blocking: 0x01 handshake -> HOST_CONNECTED, lines -> CMD_* events
 
     // ---- Helpers ----
     void     _seedFilterFromMeasurements();  // kf.reset(x0 from _t1Meas/_t2Meas, P0)

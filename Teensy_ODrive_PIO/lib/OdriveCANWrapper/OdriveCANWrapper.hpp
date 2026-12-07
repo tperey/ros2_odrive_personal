@@ -61,7 +61,7 @@ struct OdriveLinearPositionSID {
 };
 
 /* PUBLIC FUNCTIONS */
-void initialize_singleODCW(uint8_t n_drives_ = 1, uint32_t baud_rate_ = DEFAULT_BAUD);
+void initialize_singleODCW(uint8_t n_drives_ = 1, uint32_t baud_rate_ = DEFAULT_BAUD, bool enableOdrive = true, bool blockUntilLog = true);
 bool simplesine_pos_singleODCW();
 bool simplesine_tau_singleODCW();
 void perform_linear_torque_sid(OdriveLinearTorqueSID cur_lt_sid);

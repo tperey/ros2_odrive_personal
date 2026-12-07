@@ -189,7 +189,7 @@ void load_friction_comp(const FrictionCompParams& p) {
 bool started = false;
 bool pos_init = false;
 float initial_position = 0.0;
-void initialize_singleODCW(uint8_t n_drives_, uint32_t baud_rate_) {
+void initialize_singleODCW(uint8_t n_drives_, uint32_t baud_rate_, bool enableOdrive, bool blockUntilLog) {
 
   /* SET GLOBAL VARS */
   // Save arguments
@@ -273,37 +273,42 @@ void initialize_singleODCW(uint8_t n_drives_, uint32_t baud_rate_) {
     }
   }
 
-  Serial.println("Enabling closed loop control...");
-  while (odrv0_user_data.last_heartbeat.Axis_State != ODriveAxisState::AXIS_STATE_CLOSED_LOOP_CONTROL) {
-    odrv0.clearErrors();
-    delay(1);
-    odrv0.setState(ODriveAxisState::AXIS_STATE_CLOSED_LOOP_CONTROL);
+  // Start closed loop control (if desired now)
+  if (enableOdrive) {
+    Serial.println("Enabling closed loop control...");
+    while (odrv0_user_data.last_heartbeat.Axis_State != ODriveAxisState::AXIS_STATE_CLOSED_LOOP_CONTROL) {
+      odrv0.clearErrors();
+      delay(1);
+      odrv0.setState(ODriveAxisState::AXIS_STATE_CLOSED_LOOP_CONTROL);
 
-    // Pump events for 150ms. This delay is needed for two reasons;
-    // 1. If there is an error condition, such as missing DC power, the ODrive might
-    //    briefly attempt to enter CLOSED_LOOP_CONTROL state, so we can't rely
-    //    on the first heartbeat response, so we want to receive at least two
-    //    heartbeats (100ms default interval).
-    // 2. If the bus is congested, the setState command won't get through
-    //    immediately but can be delayed.
-    for (int i = 0; i < 15; ++i) {
-      delay(10);
-      pumpEvents(can_intf);
+      // Pump events for 150ms. This delay is needed for two reasons;
+      // 1. If there is an error condition, such as missing DC power, the ODrive might
+      //    briefly attempt to enter CLOSED_LOOP_CONTROL state, so we can't rely
+      //    on the first heartbeat response, so we want to receive at least two
+      //    heartbeats (100ms default interval).
+      // 2. If the bus is congested, the setState command won't get through
+      //    immediately but can be delayed.
+      for (int i = 0; i < 15; ++i) {
+        delay(10);
+        pumpEvents(can_intf);
+      }
     }
+
+    Serial.println("~~~~~~~~~~ODrive running!~~~~~~~~~~");
   }
 
-  Serial.println("~~~~~~~~~~ODrive running!~~~~~~~~~~");
+  // Wait for startup msg from PC (if desired now). Expect 0x01
+  if (blockUntilLog) {
+    while (!started) {
+      if (Serial.available() > 0) {
+        uint8_t byte_in = Serial.read();
 
-  // Wait for startup msg from PC. Expect 0x01
-  while (!started) {
-    if (Serial.available() > 0) {
-      uint8_t byte_in = Serial.read();
+        if (byte_in == 0x01) {
+          started = true;
 
-      if (byte_in == 0x01) {
-        started = true;
-
-        // Hack - to make sure computer sees
-        Serial.write(0x10);
+          // Hack - to make sure computer sees
+          Serial.write(0x10);
+        }
       }
     }
   }

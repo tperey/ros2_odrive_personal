@@ -4,7 +4,6 @@
 #include <math.h>
 #include <string.h>
 
-#include <OdriveCANWrapper.hpp>
 #include <m8325s_furata/sm_config.hpp>
 #include <m8325s_furata/lqr.hpp>
 #include <m8325s_furata/cogging_config.hpp>
@@ -26,16 +25,23 @@ FurataStateMachine::FurataStateMachine(Encoder& enc, FurataKFBase& kf)
 /*  PUBLIC                                                               */
 /* ===================================================================== */
 
-void FurataStateMachine::begin() {
+void FurataStateMachine::begin(const FrictionCompParams& fcp, const float* cogging_map, float anticog_percent_to_use) {
     // TODO: one-time startup. Called ONCE from setup().
-    //   1. initialize_singleODCW();     // blocks: CAN, heartbeat, vbus, abs homing,
-    //                                   //   closed loop, waits for PC 0x01 byte
-    //   2. load_anticogging_config(CoggingConfig::cogging_map, SMConfig::ANTICOG_PCT);
+    //   1. initialize_singleODCW(1, DEFAULT_BAUD, false, false);
+    //        // blocks on CAN, heartbeat, vbus, abs homing. Does NOT arm the axis
+    //        // and does NOT wait for the PC (BOOT handles the handshake).
+    //   2. load_anticogging_config(...);  load_friction_comp(fcp);
     //   3. _enc.write(0);               // pendulum must be hanging still -> t2 = 0
-    //   4. _sense();                    // get first t1, t2
+    //   4. _sense();                    // first t1, t2 -- loop until the ODrive feedback is fresh
     //      _seedFilterFromMeasurements();
-    //   5. _state = State::IDLE;  _entry(_state);   // the ONLY _entry not via _transitionTo
-    //      (IDLE entry disarms the motor that initialize_singleODCW armed)
+    //   5. _state = State::BOOT;  _entry(_state);   // the ONLY _entry not via _transitionTo
+    initialize_singleODCW(1, DEFAULT_BAUD, false, false);  // Odrive
+
+    load_anticogging_config(cogging_map, anticog_percent_to_use, 0.0, 0.0); // Ffwd
+    load_friction_comp(fcp);
+
+    _enc.write(0);  // Requires pendulum starts down
+
 }
 
 void FurataStateMachine::tick() {
@@ -47,7 +53,7 @@ void FurataStateMachine::tick() {
     //   _transitionTo(_checkTransitions(_state));  // no-op if unchanged
     //   _tauCmd = _during(_state);
     //   _actuate(_tauCmd);
-    //   _sendTelemetry();                          // always, last
+    //   _sendTelemetry();                          // last (skips itself in BOOT)
 }
 
 /* ===================================================================== */
@@ -77,7 +83,7 @@ void FurataStateMachine::_collectEvents() {
     // TODO: turn the world into event bits. Post everything that's true;
     // _checkTransitions decides what matters in the current state.
     //
-    //   _readSerialCommands();                                   // CMD_START/STOP/RESET
+    //   _readSerialCommands();                                   // HOST_CONNECTED, CMD_START/STOP/RESET
     //
     //   ODrive health:
     //     OdriveHealth h; get_odrv0_health(h);
@@ -109,9 +115,10 @@ State FurataStateMachine::_checkTransitions(State s) {
     //     if s != FAULT && (_has(ODRIVE_FAULT) || _has(T1_LIMIT)) -> return FAULT
     //       (T1_LIMIT: set _fault = FaultCode::T1_LIMIT if not already set --
     //        acceptable exception to "no side effects", or set it in _collectEvents)
-    //     if s != FAULT && s != IDLE && _has(CMD_STOP)            -> return IDLE
+    //     if s != FAULT && s != IDLE && s != BOOT && _has(CMD_STOP) -> return IDLE
     //
     //   PER STATE:
+    //     BOOT:     HOST_CONNECTED -> IDLE
     //     IDLE:     CMD_START and pendulum hanging & still
     //                 (|_x[1]| near pi, i.e. |t2| < START_MAX_T2, and |_x[3]| < START_MAX_T2D)
     //                                                        -> SWING_UP
@@ -136,7 +143,9 @@ void FurataStateMachine::_transitionTo(State next) {
 void FurataStateMachine::_entry(State s) {
     // TODO: once, on arrival. Always: _stateEntryMs = millis();
     //
+    //   BOOT:     nothing (axis was never armed: begin() passes enableOdrive = false)
     //   IDLE:     stop_motor_single();          // BLOCKS ~150 ms+, waits for heartbeat
+    //               (from BOOT the axis is already idle; harmless, or skip it)
     //   SWING_UP: start_motor_single();         // BLOCKS ~150 ms+
     //             _sense(); _seedFilterFromMeasurements();
     //               -> the KF just "missed" 150 ms of real time; the pendulum is
@@ -153,6 +162,7 @@ void FurataStateMachine::_entry(State s) {
 
 float FurataStateMachine::_during(State s) {
     // TODO: every tick while in s. Return tau. NEVER change _state here.
+    //   BOOT:     return 0
     //   IDLE:     return 0
     //   SWING_UP: return _swingUpTorque(_x)
     //   BALANCE:  return _lqrTorque(_x)
@@ -177,11 +187,11 @@ void FurataStateMachine::_actuate(float tau) {
 
 void FurataStateMachine::_sendTelemetry() {
     // TODO: fill a FurataTelemetry and hand it to the wrapper.
+    //   if (_state == State::BOOT) return;   // a 0x10 byte in a packet would look like the ack
     //   FurataTelemetry tel;
     //   tel.state    = (uint8_t)_state;
-    //   tel.fault    = (uint8_t)_fault;
-    //   tel.tau_cmd  = _tauCmd;
-    //   tel.tau_sent = _tauSent;
+    //   tel.sm_fault = (uint8_t)_fault;
+    //   tel.tau_cmd  = _tauCmd;              // (_tauSent isn't in the packet; add a field if you want it)
     //   tel.t1_meas  = _t1Meas;
     //   tel.t2_meas  = _t2Meas;
     //   memcpy(tel.x_hat, _x, sizeof(_x));
@@ -208,6 +218,11 @@ void FurataStateMachine::_readSerialCommands() {
     //
     //   while (Serial.available() > 0) {
     //     char c = Serial.read();
+    //     if (c == 0x01) {                  // logger handshake: raw byte, not a line
+    //       Serial.write(0x10);             // ack EVERY time, in any state (logger restarts)
+    //       _post(Event::HOST_CONNECTED);   // only BOOT acts on it
+    //       continue;                       // don't put it in the line buffer
+    //     }
     //     if (c == '\n' || c == '\r') {
     //       if (_rxLen > 0) {
     //         _rxBuf[_rxLen] = '\0';
