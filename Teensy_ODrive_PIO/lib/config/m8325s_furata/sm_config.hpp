@@ -29,7 +29,7 @@ constexpr float ANTICOG_PCT = 1.0f;     // same as your SID mains
 // ---- Actuation ----
 constexpr float TAU_MAX = 0.3f;         // TODO [N-m] hard torque clamp applied every tick
 
-// ---- IDLE -> SWING_UP guard: only accept START if pendulum is hanging & still ----
+// ---- PEND_SETTLED guards for starting SWING_UP ----
 constexpr float START_MAX_T2  = 0.05f;  // TODO [rad]   |t2|  (raw, from hanging)
 constexpr float START_MAX_T2D = 0.10f;  // TODO [rad/s] |t2d|
 

@@ -44,11 +44,16 @@ void FurataStateMachine::begin(const FrictionCompParams& fcp, const float* coggi
 
 void FurataStateMachine::tick() {
     // TODO: the fixed skeleton. Same in every state.
+    
     _events = 0;                               // events live for one tick
     _sense();
     _estimate();
-    // Remaining steps: see "tick() ORDER" in the header. Note what each step
-    // returns and where that value has to go next.
+    _checkEvents();
+    std::optional<State> next = _handleEvents(_state);
+    //  *      _transitionTo()       exit(old) -> switch -> entry(new). At most ONE per tick.
+    //  *   5. _during(state)        returns tau for the (possibly new) state
+    //  *   6. _actuate(tau)         saturate, send (only if motor armed), store tau_prev
+    //  *   7. _sendTelemetry()      last, every tick EXCEPT in BOOT (see BOOT below)
 }
 
 /* ===================================================================== */
@@ -75,15 +80,22 @@ void FurataStateMachine::_estimate() {
 
 void FurataStateMachine::_checkEvents() {
     // TODO: turn the world into event bits. Post everything that's true right
-    // now, regardless of state; _checkTransitions decides what matters.
+    // now, regardless of state; _handleEvents decides what matters.
     _readSerialCommands();  // HOST_CONNECTED, HOST_DISCONNECTED
-    //
+
+    // PEND_SETTLED (KF already updated this step)
+    float t2_from_btm = _wrapPi(_x[1] - kPi);
+    if ( fabsf(t2_from_btm) < SMConfig::START_MAX_T2
+         && fabsf(_x[3]) < SMConfig::START_MAX_T2D ) {
+        _post(Event::PEND_SETTLED);
+        // TODO: Start TIMER instead.
+    }
+
     // Sources to cover (thresholds live in SMConfig):
     //   - ODrive health: the wrapper has a reader for axis error / heartbeat age
     //   - Estimate sanity: what happens to the filter if x_hat goes non-finite?
     //   - Arm range (t1)
-    //   - Pendulum: settled hanging down (PEND_SETTLED: your definition),
-    //     catchable near upright (CAUGHT), fallen (FELL). Which x_hat entries?
+    //   - Pendulum: catchable near upright (CAUGHT), fallen (FELL). Which x_hat entries?
     //   - Time in state (SWINGUP_TIMEOUT)
     //   - Serial link dropped (HOST_DISCONNECTED), if not covered by the reader
     //
@@ -91,20 +103,45 @@ void FurataStateMachine::_checkEvents() {
     // where to set it so a later fault can't overwrite it.
 }
 
-State FurataStateMachine::_checkTransitions(State s) {
-    // TODO: PURE DECISION -- return the state we should be in. No side effects.
-    //
-    // Implement the state table in the header. Check rules from most to least
-    // important and return on the first that fires (that ordering IS the
-    // priority). Return s if nothing applies.
+std::optional<State> FurataStateMachine::_handleEvents(State s) {
+    // TODO: implement the state table in the header. Each rule: "in state S, on
+    // event E: (optionally) do something, then (optionally) go somewhere".
+    //   - Check rules from most to least important (that ordering IS the priority).
+    //   - A rule that changes state returns; the first one to fire wins.
+    //   - An internal reaction (act, stay) does NOT return, so it can't block a
+    //     lower-priority transition.
+    //   - Return s if nothing changes state.
+    //   - Effects run BEFORE exit(old). Anything that's true of the new state
+    //     however you got there belongs in _entry instead.
     //
     // Questions to settle:
     //   - Which rules are global, and which states are they excluded from?
     //   - How do you leave FAULT? (still open)
     //   - Should T1_LIMIT fault when the motor isn't armed?
+    //   - BOOT + HOST_CONNECTED: the ack is this rule's effect.
     //   - IDLE -> SWING_UP is automatic on PEND_SETTLED: after a FELL or a
     //     SWINGUP_TIMEOUT, that means an automatic retry once it settles. Intended?
-    return s;
+    std::optional<State> next;
+
+    // Global changes
+    if (_has(Event::HOST_DISCONNECTED) && s != State::BOOT) {
+        next = State::BOOT;
+        return next; // No more event handling allowed
+    }
+
+    // By state changes
+    switch (s) {
+        case (State::BOOT):
+            if (_has(Event::HOST_CONNECTED)) {
+                Serial.write(MY_HANDSHAKE); // Indicate connection to logger
+                next = State::IDLE;
+            }
+            break;
+        default:
+            break;
+    }
+
+    return next;
 }
 
 void FurataStateMachine::_transitionTo(State next) {
@@ -166,6 +203,28 @@ bool FurataStateMachine::_has(Event e) const {
 }
 
 void FurataStateMachine::_readSerialCommands() {
+    while (Serial.available() > 0) {
+        char c = Serial.read();
+
+        // Check for connection
+        if (c == LOGGER_HANDSHAKE) {
+            _post(Event::HOST_CONNECTED);
+            _incoming = ""; // reset for next run
+            // This means a connect could theoretically interrupt a "stop".
+            // TODO: test
+        } else if (c == '\n') {
+            // Check for disconnection
+            _incoming.trim();  // strips \r and any whitespace
+            if (_incoming == STOP_MSG) {
+                _post(Event::HOST_DISCONNECTED);
+            }
+            _incoming = "";  // reset for next run
+        } else {
+            _incoming += c;
+            // TODO: check for buffer overflow
+        }
+    }
+}
     // TODO: NON-BLOCKING: only read what's already available, never wait.
     // (Don't use check_for_shutdown_msg(): it stops the motor behind the SM's back.)
     //
@@ -176,7 +235,6 @@ void FurataStateMachine::_readSerialCommands() {
     //     -> HOST_DISCONNECTED. Accumulate in _rxBuf / _rxLen across ticks,
     //     since a line can arrive split over several calls.
     // What should happen if a line is longer than RX_BUF_LEN?
-}
 
 /* ===================================================================== */
 /*  HELPERS                                                              */

@@ -145,9 +145,8 @@ File: `lib/FurataSM/FurataStateMachine.cpp`
 - [ ] `_actuate` — saturate, gate with `_motorArmed`, store `_tauPrev`
 - [ ] `_sendTelemetry` — fill `FurataTelemetry`, call `sendTelemetry_furata`. **Skip in BOOT.**
 - [ ] **BOOT handshake** (needed now, or the logger never starts and you see no telemetry):
-  - `_readSerialCommands`: the `0x01` byte only, checked before the line buffer.
-    Reply `0x10` in any state and post `HOST_CONNECTED`. The `stop` line comes in Stage 4.
-  - `_checkTransitions`: the single rule BOOT + `HOST_CONNECTED` → IDLE
+  - `_readSerialCommands`: post `HOST_CONNECTED` on the `0x01` byte, checked before the line buffer
+  - `_handleEvents`: the single rule BOOT + `HOST_CONNECTED` → send the `0x10` ack (effect), → IDLE
   - `_transitionTo`: needed for that one transition (`_entry`/`_exit` can stay stubs)
 - [x] `furata_balance.cpp`: build `fcp` from `FrictionCompConfig::*`, call
       `sm.begin(fcp, CoggingConfig::cogging_map, ANTICOG_PCT)`, fix the "blocks until PC handshake" comment.
@@ -182,7 +181,8 @@ There are no operator commands. The PC only connects (`0x01` → `HOST_CONNECTED
 - [ ] Define `PEND_SETTLED` (pendulum hanging down and still) and its thresholds in `SMConfig`
       (`START_MAX_T2` / `START_MAX_T2D` are placeholders; rename to match your definition)
 - [ ] `_checkEvents` — faults (`_fault` = first cause only), thresholds, timer, settled
-- [ ] `_checkTransitions` — the state table, in priority order (faults → disconnect → per-state)
+- [ ] `_handleEvents` — the state table, in priority order (faults → disconnect → per-state);
+      effects inside their rule, internal reactions fall through without returning
 - [ ] Decide how FAULT is left (currently TBD), and whether auto-retry after FELL / timeout is wanted
 - [ ] `_transitionTo`, `_entry` / `_exit` (BOOT entry must disarm: it can follow an armed state)
 - [ ] `_during` — return `0` in **every** state for now

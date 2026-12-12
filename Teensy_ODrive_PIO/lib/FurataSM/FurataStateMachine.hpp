@@ -2,6 +2,7 @@
 #define FURATA_STATE_MACHINE_HPP
 
 #include <cstdint>
+#include <optional>
 #include <Encoder.h>
 #include <FurataKFBase.hpp>
 #include <OdriveCANWrapper.hpp>
@@ -29,7 +30,8 @@
  *   1. _sense()              t1 from ODrive, t2 from encoder
  *   2. _estimate()           kf.step(tau_prev, t1, t2), x_hat
  *   3. _checkEvents()        serial, thresholds, faults -> event bits
- *   4. _checkTransitions()   global rules first, then per-state. Pure decision.
+ *   4. _handleEvents()       global rules first, then per-state. Each rule may act
+ *                            (effect) and/or return a new state.
  *      _transitionTo()       exit(old) -> switch -> entry(new). At most ONE per tick.
  *   5. _during(state)        returns tau for the (possibly new) state
  *   6. _actuate(tau)         saturate, send (only if motor armed), store tau_prev
@@ -39,11 +41,22 @@
  *   - Only _transitionTo() calls _exit/_entry (plus the one _entry in begin()).
  *   - _during() returns tau and NEVER changes _state.
  *
+ * THREE KINDS OF ACTION -- put each where it belongs
+ *   entry / exit     true of a STATE however you got there (arm, disarm, reseed)
+ *                    -> _entry / _exit
+ *   effect           belongs to ONE event in ONE state (e.g. ack the logger on
+ *                    HOST_CONNECTED in BOOT) -> inside that rule in _handleEvents,
+ *                    before it returns. Note: runs BEFORE exit(old).
+ *   internal         react to an event but STAY in the state (no exit/entry)
+ *                    -> a rule in _handleEvents that acts and does NOT return
+ *
+ *   Not a self-transition (A -> A): that would re-run exit(A) + entry(A).
+ *
  * STATES
  *   state     | entry                     | during          | out
  *   ----------+---------------------------+-----------------+------------------------------------
  *   BOOT      | make sure the axis is     | tau = 0,        | HOST_CONNECTED -> IDLE
- *             | idle (can arrive here     | NO telemetry    |
+ *             | idle (can arrive here     | NO telemetry    |   (effect: ack the logger)
  *             | from an armed state)      |                 |
  *   IDLE      | axis idle                 | tau = 0         | PEND_SETTLED -> SWING_UP
  *   SWING_UP  | arm axis, reseed KF       | swing-up law    | CAUGHT -> BALANCE
@@ -60,8 +73,10 @@
  * BOOT -- waiting for the PC logger
  *   Handshake (logger_teensy_node.py): the PC sends 0x01 every 200 ms until it
  *   reads a 0x10 byte back, then flushes its input buffer and starts parsing.
- *   - Reply 0x10 to EVERY 0x01, in any state (the logger re-sends 0x01 until it
- *     hears back), and post HOST_CONNECTED. Only BOOT acts on it.
+ *   - The reader posts HOST_CONNECTED on 0x01. BOOT's rule for it sends the 0x10
+ *     ack as an effect, then -> IDLE. Elsewhere it is ignored (no ack), so a new
+ *     logger only connects if the SM got back to BOOT: disconnect detection must
+ *     be reliable, or a hard-killed logger leaves the next one hanging.
  *   - 0x01 is a raw byte, not a text line: check it BEFORE the line buffer.
  *   - NO telemetry in BOOT: the logger treats ANY 0x10 byte as the ack, and a
  *     float or timestamp in a packet can contain one -> false ack.
@@ -88,8 +103,9 @@ enum class State : uint8_t {
  *   COLLECT  _checkEvents() posts EVERY event that is true right now (serial
  *            commands, thresholds, faults) into _events. It doesn't care what
  *            state we're in -- it just reports the world.
- *   DECIDE   _checkTransitions(s) reads the whole set and returns ONE next state.
- *            It is a pure decision; _transitionTo() does the exit/entry.
+ *   HANDLE   _handleEvents(s) reads the whole set, runs any effects / internal
+ *            reactions, and returns ONE next state; _transitionTo() does the
+ *            exit/entry.
  *   DROP     _events is cleared at the start of the next tick. Anything not
  *            acted on is discarded.
  *
@@ -101,8 +117,9 @@ enum class State : uint8_t {
  *   not real timing -- so order carries no information worth storing.
  *
  * MULTIPLE EVENTS IN ONE TICK -> PRIORITY, NOT ARRIVAL ORDER
- *   _checkTransitions checks rules from most to least important and returns
- *   on the first that fires:
+ *   _handleEvents checks rules from most to least important. Rules that change
+ *   state return on the first that fires; internal reactions act and fall
+ *   through, so they never block a lower-priority transition:
  *       1. ODRIVE_FAULT / T1_LIMIT  -> FAULT       (global)
  *       2. HOST_DISCONNECTED        -> BOOT        (global)
  *       3. per-state events         (e.g. HOST_CONNECTED, PEND_SETTLED, CAUGHT, FELL)
@@ -124,8 +141,8 @@ enum class State : uint8_t {
  * ADDING AN EVENT
  *   1. Add it to the enum below (before COUNT, max 32 total).
  *   2. Post it in _checkEvents().
- *   3. Handle it in _checkTransitions() at the right priority, in the states
- *      where it matters.
+ *   3. Handle it in _handleEvents() at the right priority, in the states
+ *      where it matters. Decide: transition, effect + transition, or internal.
  */
 enum class Event : uint8_t {
     PEND_SETTLED = 0,  // pendulum hanging down and still (you define the test)
@@ -180,15 +197,16 @@ private:
     uint32_t _events  = 0;     // Event bitmask, this tick only
 
     // ---- Serial line buffer (for the logger's "stop" line) ----
-    static constexpr uint8_t RX_BUF_LEN = 16;
-    char    _rxBuf[RX_BUF_LEN] = {};
-    uint8_t _rxLen = 0;
+    static constexpr char LOGGER_HANDSHAKE = 0x01, MY_HANDSHAKE = 0x10;
+    static constexpr char STOP_MSG[] = "stop";
+    String _incoming = "";
+
 
     // ---- tick() steps ----
     void  _sense();
     void  _estimate();
     void  _checkEvents();
-    State _checkTransitions(State s);
+    std::optional<State> _handleEvents(State s);   // effects + internal reactions, returns next state
     void  _transitionTo(State next);
     void  _entry(State s);
     float _during(State s);
