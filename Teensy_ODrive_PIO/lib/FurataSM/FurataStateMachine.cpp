@@ -26,15 +26,6 @@ FurataStateMachine::FurataStateMachine(Encoder& enc, FurataKFBase& kf)
 /* ===================================================================== */
 
 void FurataStateMachine::begin(const FrictionCompParams& fcp, const float* cogging_map, float anticog_percent_to_use) {
-    // TODO: one-time startup. Called ONCE from setup().
-    //   1. initialize_singleODCW(1, DEFAULT_BAUD, false, false);
-    //        // blocks on CAN, heartbeat, vbus, abs homing. Does NOT arm the axis
-    //        // and does NOT wait for the PC (BOOT handles the handshake).
-    //   2. load_anticogging_config(...);  load_friction_comp(fcp);
-    //   3. _enc.write(0);               // pendulum must be hanging still -> t2 = 0
-    //   4. _sense();                    // first t1, t2 -- loop until the ODrive feedback is fresh
-    //      _seedFilterFromMeasurements();
-    //   5. _state = State::BOOT;  _entry(_state);   // the ONLY _entry not via _transitionTo
     // Start Odrive
     initialize_singleODCW(1, DEFAULT_BAUD, false, false);  // Odrive
 
@@ -53,10 +44,10 @@ void FurataStateMachine::begin(const FrictionCompParams& fcp, const float* coggi
 
 void FurataStateMachine::tick() {
     // TODO: the fixed skeleton. Same in every state.
-    //   _events = 0;                               // events live for one tick
-    //   _sense();
-    //   _estimate();
-    //   _collectEvents();
+    _events = 0;                               // events live for one tick
+    _sense();
+    _estimate();
+    //   _checkEvents();
     //   _transitionTo(_checkTransitions(_state));  // no-op if unchanged
     //   _tauCmd = _during(_state);
     //   _actuate(_tauCmd);
@@ -80,20 +71,16 @@ void FurataStateMachine::_sense() {
 }
 
 void FurataStateMachine::_estimate() {
-    // TODO:
-    //   _kf.step(_tauPrev, _t1Meas, _t2Meas);
-    //   _kf.getState(_x);
-    //
-    //   _tauPrev is the torque from the PREVIOUS tick: that's what acted over the
-    //   interval we're predicting across. Pass the SM's tau (before anticogging) --
-    //   the model assumes cogging/static friction are already compensated.
+    // Torque acting up to this tick was TAU PREV (pre-compensation)
+    _kf.step(_tauPrev, _t1Meas, _t2Meas);
+    _kf.getState(_x);
 }
 
-void FurataStateMachine::_collectEvents() {
+void FurataStateMachine::_checkEvents() {
     // TODO: turn the world into event bits. Post everything that's true;
     // _checkTransitions decides what matters in the current state.
     //
-    //   _readSerialCommands();                                   // HOST_CONNECTED, CMD_START/STOP/RESET
+    _readSerialCommands();  // HOST_CONNECTED, HOST_DISCONNECTED
     //
     //   ODrive health:
     //     OdriveHealth h; get_odrv0_health(h);
@@ -124,7 +111,7 @@ State FurataStateMachine::_checkTransitions(State s) {
     //   GLOBAL (any state, checked first, in priority order):
     //     if s != FAULT && (_has(ODRIVE_FAULT) || _has(T1_LIMIT)) -> return FAULT
     //       (T1_LIMIT: set _fault = FaultCode::T1_LIMIT if not already set --
-    //        acceptable exception to "no side effects", or set it in _collectEvents)
+    //        acceptable exception to "no side effects", or set it in _checkEvents)
     //     if s != FAULT && s != IDLE && s != BOOT && _has(CMD_STOP) -> return IDLE
     //
     //   PER STATE:

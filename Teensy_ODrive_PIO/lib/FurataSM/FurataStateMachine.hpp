@@ -28,7 +28,7 @@
  * tick() ORDER (same skeleton in every state)
  *   1. _sense()              t1 from ODrive, t2 from encoder
  *   2. _estimate()           kf.step(tau_prev, t1, t2), x_hat
- *   3. _collectEvents()      serial cmds, thresholds, faults -> event bits
+ *   3. _checkEvents()      serial cmds, thresholds, faults -> event bits
  *   4. _checkTransitions()   global rules first, then per-state. Pure decision.
  *      _transitionTo()       exit(old) -> switch -> entry(new). At most ONE per tick.
  *   5. _during(state)        returns tau for the (possibly new) state
@@ -75,7 +75,7 @@ enum class State : uint8_t {
 /*
  * EVENTS -- how they flow through one tick
  * ----------------------------------------
- *   COLLECT  _collectEvents() posts EVERY event that is true right now (serial
+ *   COLLECT  _checkEvents() posts EVERY event that is true right now (serial
  *            commands, thresholds, faults) into _events. It doesn't care what
  *            state we're in -- it just reports the world.
  *   DECIDE   _checkTransitions(s) reads the whole set and returns ONE next state.
@@ -87,7 +87,7 @@ enum class State : uint8_t {
  * corresponding to events
  * WHY A SET (bitmask), NOT AN ORDERED QUEUE
  *   Everything posted in one tick happened "at the same time" at 1 ms
- *   resolution. Their order is just the order of the ifs in _collectEvents(),
+ *   resolution. Their order is just the order of the ifs in _checkEvents(),
  *   not real timing -- so order carries no information worth storing.
  *
  * MULTIPLE EVENTS IN ONE TICK -> PRIORITY, NOT ARRIVAL ORDER
@@ -114,7 +114,7 @@ enum class State : uint8_t {
  *
  * ADDING AN EVENT
  *   1. Add it to the enum below (before COUNT, max 32 total).
- *   2. Post it in _collectEvents().
+ *   2. Post it in _checkEvents().
  *   3. Handle it in _checkTransitions() at the right priority, in the states
  *      where it matters.
  */
@@ -128,6 +128,7 @@ enum class Event : uint8_t {
     T1_LIMIT,          // arm angle out of range
     ODRIVE_FAULT,      // axis error or heartbeat lost
     HOST_CONNECTED,    // serial 0x01 handshake byte from the PC logger
+    HOST_DISCONNECTED, //
     COUNT              // keep last (must be <= 32)
 };
 
@@ -179,7 +180,7 @@ private:
     // ---- tick() steps ----
     void  _sense();
     void  _estimate();
-    void  _collectEvents();
+    void  _checkEvents();
     State _checkTransitions(State s);
     void  _transitionTo(State next);
     void  _entry(State s);
