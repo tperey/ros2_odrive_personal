@@ -50,6 +50,11 @@ constexpr uint32_t HEARTBEAT_TIMEOUT_MS = 300;    // ODrive heartbeat default pe
 
 // ---- Filter (re)seeding: P[0|0] used by begin() and BALANCE entry ----
 // Diagonal only. Order: [t1, dt2, t1d, t2d]
-constexpr float P0_DIAG[4] = {1e-4f, 1e-4f, 1e-2f, 1e-2f};  // TODO
+constexpr float POS_SIGMA_0 = 0.01f;     // TODO [rad] 
+constexpr float VEL_SIGMA_0 = 0.1f;      // TODO [rad/s]
+constexpr float P0_DIAG[4] = {(POS_SIGMA_0*POS_SIGMA_0),
+                              (POS_SIGMA_0*POS_SIGMA_0),
+                              (VEL_SIGMA_0*VEL_SIGMA_0),
+                              (VEL_SIGMA_0*VEL_SIGMA_0)};
 
 } // namespace SMConfig

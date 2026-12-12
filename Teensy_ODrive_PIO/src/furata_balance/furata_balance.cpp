@@ -4,7 +4,9 @@
 #include <FurataUKF.hpp>
 #include <FurataStateMachine.hpp>
 
-#include <m8325s_furata/arm1.hpp>
+#include <m8325s_furata/cogging_config.hpp>
+#include <m8325s_furata/friction_comp.hpp>
+#include <m8325s_furata/arm1.hpp>  // No fs2 for now, to match LQR
 #include <m8325s_furata/arm2.hpp>
 #include <m8325s_furata/sm_config.hpp>
 
@@ -25,6 +27,16 @@ constexpr int ENC_PIN_A = 2;
 constexpr int ENC_PIN_B = 3;
 Encoder pendEncoder(ENC_PIN_A, ENC_PIN_B);
 
+/* ---- Ffwd stuff ----*/
+FrictionCompParams fcp = {
+    FrictionCompConfig::FS,
+    FrictionCompConfig::PCT,
+    FrictionCompConfig::V_TH_HI,
+    FrictionCompConfig::V_TH_LO,
+    FrictionCompConfig::TAU_TH,
+};
+#define ANTICOG_PERCENT_TO_USE 1.0 // No scaling seems to be smoothest - TP 2026-07-29
+
 /* ---- Filter params ---- */
 FurataParams makeParams() {
     FurataParams p{};
@@ -37,37 +49,44 @@ FurataParams makeParams() {
     p.b2       = Arm2Config::b2;
     p.m2       = Arm2Config::m2;
     p.l2       = Arm2Config::l2;
-    // TODO: fs2 / fs2_k if you identify pendulum static friction
     return p;
 }
 
 /* ---- Filter tuning ----
  * State order: [t1, dt2, t1d, t2d].  x0/P0 only matter until begin() reseeds
  * from measurements (see FurataStateMachine::_seedFilterFromMeasurements).
+ * 
+ * Uses values from test_ukf
  */
-const float X0[4] = {0.0f, 3.14159265f, 0.0f, 0.0f};  // hanging: dt2 = wrap(0 - pi) = pi
-
-const float P0[4][4] = {
-    {1e-4f, 0,     0,     0    },
-    {0,     1e-4f, 0,     0    },
-    {0,     0,     1e-2f, 0    },
-    {0,     0,     0,     1e-2f},
+const float X0[FurataKFBase::NX] = {0.0, FurataKFBase::kPi, 0.0, 0.0};
+const float pos_sigma_0 = 0.01, vel_sigma_0 = 0.1;
+const float P0[FurataKFBase::NX][FurataKFBase::NX] = {
+    {(pos_sigma_0*pos_sigma_0), 0.0, 0.0, 0.0},
+    {0.0, (pos_sigma_0*pos_sigma_0), 0.0, 0.0},
+    {0.0, 0.0, (vel_sigma_0*vel_sigma_0), 0.0},
+    {0.0, 0.0, 0.0, (vel_sigma_0*vel_sigma_0)},
 };
 
-// TODO: tune. Process noise (model mismatch). Velocities usually need the most.
-const float Q[4][4] = {
-    {1e-7f, 0,     0,     0    },
-    {0,     1e-7f, 0,     0    },
-    {0,     0,     1e-3f, 0    },
-    {0,     0,     0,     1e-3f},
+// Process Covariance Q - use fit data to start, and tune
+// Entries in Q = covariance in accel estimate error σₐ = RMSE from Sys ID!
+// Per FurataAnalyzer, Overall accel RMSE: motor 7.746, pendulum 9.282 (rad/s^2)
+// velocity	Δv = σₐ·dt	(σₐ·dt)² ≈ 1e-6 · σₐ²
+// position	Δx = ½σₐ·dt²	(½σₐ·dt²)² ≈ 2.5e-13 · σₐ²
+// TODO: Tune further
+const float sa1 = Arm1Config::sigma_a1, sa2 = Arm2Config::sigma_a2;
+const float Q[FurataKFBase::NX][FurataKFBase::NX]{
+    {(1e-9), 0.0, 0.0, 0.0}, // Floor to 1e-9, since otherwise too small
+    {0.0, (1e-9), 0.0, 0.0},
+    {0.0, 0.0, (sa1*SMConfig::DT_S)*(sa1*SMConfig::DT_S), 0.0},
+    {0.0, 0.0, 0.0, (sa2*SMConfig::DT_S)*(sa2*SMConfig::DT_S)},
 };
 
-// TODO: tune. Measurement noise ~ (quantization)^2 / 12 is a good start:
-//   t1: ODrive pos (14-bit abs enc?)   t2: (2pi/2400)^2 / 12 ~ 5.7e-7
-const float R[2][2] = {
-    {1e-6f, 0     },
-    {0,     5.7e-7f},
-};
+// Measurement Covariance R - based on encoder quantization
+// t2 (2400 counts/rev): (2π/2400)²/12 ≈ 5.7e-7
+// t1: (1024 counts/rev):(2π/1024)²/12 ≈ 3e-6.
+// Because it's pre-filtered, the real noise is probably lower.
+// Start at 1e-6 to 3e-6. TODO: Tune further.
+const float R[FurataKFBase::NZ][FurataKFBase::NZ] = {{2e-6f, 0}, {0, 5.7e-7f}};
 
 FurataUKF kf(makeParams(), SMConfig::DT_S, X0, P0, Q, R);  // alpha/beta/kappa: defaults
 
@@ -78,7 +97,7 @@ FurataStateMachine sm(pendEncoder, kf);
 uint32_t t_prev = 0;
 
 void setup() {
-    sm.begin();          // blocks until ODrive ready + PC handshake, then IDLE
+    sm.begin(fcp, CoggingConfig::cogging_map, ANTICOG_PERCENT_TO_USE);  // Starts in BOOT
     t_prev = micros();
 }
 

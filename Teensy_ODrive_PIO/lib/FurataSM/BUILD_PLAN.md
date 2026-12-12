@@ -135,12 +135,13 @@ pre-compensation tau to the UKF.
 
 File: `lib/FurataSM/FurataStateMachine.cpp`
 
-- [ ] `begin(fcp, cogging_map, anticog_pct)` — `initialize_singleODCW(1, DEFAULT_BAUD, false, false)`
+- [x] `begin(fcp, cogging_map, anticog_pct)` — `initialize_singleODCW(1, DEFAULT_BAUD, false, false)`
       (no arming, no PC wait), anticog + friction comp, `_enc.write(0)`, seed filter, enter **BOOT**
 - [ ] `tick` — the fixed skeleton
-- [ ] `_sense` — t1 from ODrive, t2 from encoder (raw, not wrapped)
+- [x] `_sense` — t1 from ODrive, t2 from encoder (raw, not wrapped)
 - [ ] `_estimate` — `kf.step(_tauPrev, t1, t2)`, `kf.getState(_x)`
-- [ ] `_seedFilterFromMeasurements` — x0 from measurements, P0 from `SMConfig::P0_DIAG`
+- [x] `_seedFilterFromMeasurements` — reads t2 + fresh t1 itself, x0 = [t1, wrap(t2 − π), 0, 0], P0 from `SMConfig::P0_DIAG`
+      (TODO before Stage 4: cap the fresh-feedback loop so a dead ODrive can't hang SWING_UP entry)
 - [ ] `_actuate` — saturate, gate with `_motorArmed`, store `_tauPrev`
 - [ ] `_sendTelemetry` — fill `FurataTelemetry`, call `sendTelemetry_furata`. **Skip in BOOT.**
 - [ ] **BOOT handshake** (needed now, or the logger never starts and you see no telemetry):
@@ -148,8 +149,9 @@ File: `lib/FurataSM/FurataStateMachine.cpp`
     Reply `0x10` in any state and post `HOST_CONNECTED`. Text commands come in Stage 4.
   - `_checkTransitions`: the single rule BOOT + `HOST_CONNECTED` → IDLE
   - `_transitionTo`: needed for that one transition (`_entry`/`_exit` can stay stubs)
-- [ ] `furata_balance.cpp`: build `fcp` from `FrictionCompConfig::*`, call
-      `sm.begin(fcp, CoggingConfig::cogging_map, ANTICOG_PCT)`, fix the "blocks until PC handshake" comment
+- [x] `furata_balance.cpp`: build `fcp` from `FrictionCompConfig::*`, call
+      `sm.begin(fcp, CoggingConfig::cogging_map, ANTICOG_PCT)`, fix the "blocks until PC handshake" comment.
+      `Q` / `R` copied from `test_ukf`
 - ~~Temporary `stop_motor_single()` at the end of `begin()`~~ no longer needed: `begin()` never arms the axis
 
 **Test:** UKF and friction comp were already checked in Stage 2.5, so this checks that the SM

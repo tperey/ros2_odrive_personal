@@ -35,13 +35,20 @@ void FurataStateMachine::begin(const FrictionCompParams& fcp, const float* coggi
     //   4. _sense();                    // first t1, t2 -- loop until the ODrive feedback is fresh
     //      _seedFilterFromMeasurements();
     //   5. _state = State::BOOT;  _entry(_state);   // the ONLY _entry not via _transitionTo
+    // Start Odrive
     initialize_singleODCW(1, DEFAULT_BAUD, false, false);  // Odrive
 
+    // FFwd
     load_anticogging_config(cogging_map, anticog_percent_to_use, 0.0, 0.0); // Ffwd
     load_friction_comp(fcp);
 
+    // Seed
     _enc.write(0);  // Requires pendulum starts down
+    _seedFilterFromMeasurements();
 
+    // Initialize SM
+    _state = State::BOOT;
+    _entry(_state); // Since running SM does not handle initial transition
 }
 
 void FurataStateMachine::tick() {
@@ -61,12 +68,15 @@ void FurataStateMachine::tick() {
 /* ===================================================================== */
 
 void FurataStateMachine::_sense() {
-    // TODO:
-    //   t1: poll_telemetry();                      // fresh ODrive feedback (once per tick)
-    //       OdriveFeedback fb; get_odrv0_feedback(fb);
-    //       _t1Meas = fb.pos_rad;                  // ZOH if !fb.fresh
-    //   t2: _t2Meas = SMConfig::ENC_SIGN * _enc.read() * SMConfig::RAD_PER_PULSE;
-    //       (RAW: 0 = hanging. Do NOT wrap -- the KF does the dt2 conversion.)
+
+    // t1
+    poll_telemetry();
+    OdriveFeedback fb;
+    convert_current_odrv0_feedback(fb);
+    _t1Meas = fb.pos_rad;
+
+    // t2
+    _t2Meas = SMConfig::ENC_SIGN * _enc.read() * SMConfig::RAD_PER_PULSE; // Do not wrap, Kalman handles this
 }
 
 void FurataStateMachine::_estimate() {
@@ -249,6 +259,27 @@ void FurataStateMachine::_seedFilterFromMeasurements() {
     //   P0 = diag(SMConfig::P0_DIAG)
     //   _kf.reset(x0, P0);
     //   _kf.getState(_x);      // so _x is valid before the first step
+
+    // Whenever re-seeding filter, need guaranteed fresh telemetry
+    _t2Meas = SMConfig::ENC_SIGN * _enc.read() * SMConfig::RAD_PER_PULSE;
+    OdriveFeedback fb;
+    // TODO: cap poll_telemetry loops, and enter fault on Fail
+    do { poll_telemetry(); } while (!convert_current_odrv0_feedback(fb));
+    _t1Meas = fb.pos_rad;
+
+    float x0[NX] = {_t1Meas, _wrapPi(_t2Meas - kPi), 0.0, 0.0};  // `reset` doesn't re-center or wrap
+
+    float P0[NX][NX]{}; // Diagonal, from config
+    for (int i = 0; i < NX; i++) {
+        for (int j = 0; j < NX; j++) {
+            if (i==j) {
+                P0[i][j] = SMConfig::P0_DIAG[i];
+            }
+        }
+    }
+
+    _kf.reset(x0, P0);
+    _kf.getState(_x);  // Seed internal state estimate
 }
 
 bool FurataStateMachine::_motorArmed(State s) const {
@@ -305,6 +336,6 @@ float FurataStateMachine::_saturate(float v, float lim) {
 }
 
 float FurataStateMachine::_wrapPi(float a) {
-    // Wrap into (-pi, pi]. Uses atan2 of sin/cos, which maps angle into this ragne
+    // Identical to FurataKFBase
     return atan2f(sinf(a), cosf(a));
 }
