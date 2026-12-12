@@ -139,14 +139,14 @@ File: `lib/FurataSM/FurataStateMachine.cpp`
       (no arming, no PC wait), anticog + friction comp, `_enc.write(0)`, seed filter, enter **BOOT**
 - [ ] `tick` — the fixed skeleton
 - [x] `_sense` — t1 from ODrive, t2 from encoder (raw, not wrapped)
-- [ ] `_estimate` — `kf.step(_tauPrev, t1, t2)`, `kf.getState(_x)`
+- [x] `_estimate` — `kf.step(_tauPrev, t1, t2)`, `kf.getState(_x)`
 - [x] `_seedFilterFromMeasurements` — reads t2 + fresh t1 itself, x0 = [t1, wrap(t2 − π), 0, 0], P0 from `SMConfig::P0_DIAG`
       (TODO before Stage 4: cap the fresh-feedback loop so a dead ODrive can't hang SWING_UP entry)
 - [ ] `_actuate` — saturate, gate with `_motorArmed`, store `_tauPrev`
 - [ ] `_sendTelemetry` — fill `FurataTelemetry`, call `sendTelemetry_furata`. **Skip in BOOT.**
 - [ ] **BOOT handshake** (needed now, or the logger never starts and you see no telemetry):
   - `_readSerialCommands`: the `0x01` byte only, checked before the line buffer.
-    Reply `0x10` in any state and post `HOST_CONNECTED`. Text commands come in Stage 4.
+    Reply `0x10` in any state and post `HOST_CONNECTED`. The `stop` line comes in Stage 4.
   - `_checkTransitions`: the single rule BOOT + `HOST_CONNECTED` → IDLE
   - `_transitionTo`: needed for that one transition (`_entry`/`_exit` can stay stubs)
 - [x] `furata_balance.cpp`: build `fcp` from `FrictionCompConfig::*`, call
@@ -173,35 +173,44 @@ plot `x_hat` against `t1_meas` / `t2_meas` (run the logger with `--full`).
 
 Files: `lib/FurataSM/FurataStateMachine.cpp`, `src/furata_balance/furata_balance.cpp`
 
-- [ ] `_readSerialCommands` — add the non-blocking line parser → `CMD_START/STOP/RESET` (keep the `0x01` check first)
-- [ ] `_collectEvents` — faults (set `_fault` here, first cause only), thresholds, timer
-- [ ] `_checkTransitions` — ordered `if`s with early `return` = priority (faults → stop → per-state).
-      Global STOP excludes BOOT; faults still apply in BOOT
-- [ ] `_transitionTo` — `exit(old)` → switch → `entry(new)`
-- [ ] `_entry` / `_exit` — remove the Stage 3 temporary stop
+There are no operator commands. The PC only connects (`0x01` → `HOST_CONNECTED`) and leaves
+(`stop` line or dropped link → `HOST_DISCONNECTED`). IDLE → SWING_UP is automatic on `PEND_SETTLED`.
+
+- [ ] `_readSerialCommands` — non-blocking line reader for the logger's `stop` line → `HOST_DISCONNECTED`
+      (keep the `0x01` check first)
+- [ ] Detect a dropped serial link (hard kill / unplug) → `HOST_DISCONNECTED`
+- [ ] Define `PEND_SETTLED` (pendulum hanging down and still) and its thresholds in `SMConfig`
+      (`START_MAX_T2` / `START_MAX_T2D` are placeholders; rename to match your definition)
+- [ ] `_checkEvents` — faults (`_fault` = first cause only), thresholds, timer, settled
+- [ ] `_checkTransitions` — the state table, in priority order (faults → disconnect → per-state)
+- [ ] Decide how FAULT is left (currently TBD), and whether auto-retry after FELL / timeout is wanted
+- [ ] `_transitionTo`, `_entry` / `_exit` (BOOT entry must disarm: it can follow an armed state)
 - [ ] `_during` — return `0` in **every** state for now
 - [ ] `main` overrun policy — entry actions block ~150 ms; don't fire a burst of catch-up ticks
 
 **Test:** walk the whole machine by hand, motor armed but zero torque. Watch `state` / `fault` in telemetry.
 
-- [ ] `stop` in BOOT does nothing; heartbeat loss in BOOT → FAULT
-- [ ] `start` → SWING_UP (rejected if pendulum not hanging still)
+- [ ] logger connects → IDLE; pendulum swinging stays IDLE; settles → SWING_UP
 - [ ] lift pendulum up → CAUGHT → BALANCE
 - [ ] let go → FELL → IDLE
 - [ ] wait in SWING_UP → SWINGUP_TIMEOUT → IDLE
-- [ ] `stop` from SWING_UP and BALANCE → IDLE
-- [ ] turn arm past `T1_LIMIT` → FAULT, `reset` → IDLE
+- [ ] quit the logger (sends `stop`) from IDLE / SWING_UP / BALANCE → BOOT, motor disarmed, no telemetry
+- [ ] kill the logger hard / unplug USB → BOOT, and the loop doesn't stall on serial writes
+- [ ] reconnect the logger → IDLE again
+- [ ] heartbeat loss in BOOT → FAULT
+- [ ] turn arm past `T1_LIMIT` → FAULT; leaving FAULT works the way you decided
 - [ ] unplug CAN → heartbeat fault → FAULT (and the SM doesn't hang)
 
 ---
 
 ## Stage 5 — LQR, catching by hand
 
-- [ ] `_lqrTorque` — `tau = -(K · x)` with `LQRConfig::K`
+- [ ] `_lqrTorque` — state feedback with `LQRConfig::K`
 - [ ] `_during(BALANCE)` returns it; `_swingUpTorque` stays `return 0.0f`
 
-**Test:** small `TAU_MAX` first. Hold the pendulum near upright, send `start`, lift into the catch
-window, and **check the torque pushes the right way before letting go**. Wrong direction is almost
+**Test:** small `TAU_MAX` first, and a long `SWINGUP_TIMEOUT_MS`. Let the pendulum settle so the SM
+enters SWING_UP (zero torque), then lift it by hand into the catch window, and **check the torque
+pushes the right way before letting go**. Wrong direction is almost
 always a sign mismatch between the encoder / t1 frame and the frame the LQR was designed in.
 
 - [ ] torque direction correct
@@ -212,7 +221,7 @@ always a sign mismatch between the encoder / t1 frame and the frame the LQR was 
 
 ## Stage 6 — Swing-up
 
-- [ ] `_swingUpTorque` — energy pumping (formula in the TODO)
+- [ ] `_swingUpTorque` — energy pumping (see the TODO for the reference)
 - [ ] `_during(SWING_UP)` returns it
 
 **Test:** tiny `SWINGUP_GAIN` first to check the sign (energy should grow), then tune.

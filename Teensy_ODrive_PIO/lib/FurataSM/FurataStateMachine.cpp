@@ -47,11 +47,8 @@ void FurataStateMachine::tick() {
     _events = 0;                               // events live for one tick
     _sense();
     _estimate();
-    //   _checkEvents();
-    //   _transitionTo(_checkTransitions(_state));  // no-op if unchanged
-    //   _tauCmd = _during(_state);
-    //   _actuate(_tauCmd);
-    //   _sendTelemetry();                          // last (skips itself in BOOT)
+    // Remaining steps: see "tick() ORDER" in the header. Note what each step
+    // returns and where that value has to go next.
 }
 
 /* ===================================================================== */
@@ -77,122 +74,81 @@ void FurataStateMachine::_estimate() {
 }
 
 void FurataStateMachine::_checkEvents() {
-    // TODO: turn the world into event bits. Post everything that's true;
-    // _checkTransitions decides what matters in the current state.
-    //
+    // TODO: turn the world into event bits. Post everything that's true right
+    // now, regardless of state; _checkTransitions decides what matters.
     _readSerialCommands();  // HOST_CONNECTED, HOST_DISCONNECTED
     //
-    //   ODrive health:
-    //     OdriveHealth h; get_odrv0_health(h);
-    //     if (h.axis_error != 0)                                  -> _fault = ODRIVE_AXIS_ERROR, post ODRIVE_FAULT
-    //     if (h.ms_since_heartbeat > SMConfig::HEARTBEAT_TIMEOUT_MS) -> _fault = ODRIVE_HEARTBEAT_LOST, post ODRIVE_FAULT
-    //   Estimate sanity:
-    //     any !isfinite(_x[i])                                    -> _fault = ESTIMATE_INVALID, post ODRIVE_FAULT
-    //   Arm range:
-    //     fabsf(_x[0]) > SMConfig::T1_LIMIT                       -> post T1_LIMIT
-    //   Pendulum (use dt2 = _x[1], t2d = _x[3]):
-    //     |dt2| < CATCH_ANGLE && |t2d| < CATCH_RATE               -> post CAUGHT
-    //     |dt2| > FALL_ANGLE                                      -> post FELL
-    //   Timer:
-    //     _timeInStateMs() > SWINGUP_TIMEOUT_MS                   -> post SWINGUP_TIMEOUT
+    // Sources to cover (thresholds live in SMConfig):
+    //   - ODrive health: the wrapper has a reader for axis error / heartbeat age
+    //   - Estimate sanity: what happens to the filter if x_hat goes non-finite?
+    //   - Arm range (t1)
+    //   - Pendulum: settled hanging down (PEND_SETTLED: your definition),
+    //     catchable near upright (CAUGHT), fallen (FELL). Which x_hat entries?
+    //   - Time in state (SWINGUP_TIMEOUT)
+    //   - Serial link dropped (HOST_DISCONNECTED), if not covered by the reader
     //
-    // Only set _fault where you post the event that leads to FAULT, so the
-    // code reflects the first reason. Careful not to overwrite it while in FAULT.
+    // _fault should record the FIRST reason you ended up in FAULT. Think about
+    // where to set it so a later fault can't overwrite it.
 }
 
 State FurataStateMachine::_checkTransitions(State s) {
     // TODO: PURE DECISION -- return the state we should be in. No side effects.
     //
-    // All events in _events happened "this tick" -- treat them as a SET, decided
-    // by PRIORITY, not arrival order. Return on the first rule that fires; at most
-    // one transition per tick; events that don't apply in s are simply dropped
-    // (_events is cleared next tick, so a stale "start" can't fire later).
+    // Implement the state table in the header. Check rules from most to least
+    // important and return on the first that fires (that ordering IS the
+    // priority). Return s if nothing applies.
     //
-    //   GLOBAL (any state, checked first, in priority order):
-    //     if s != FAULT && (_has(ODRIVE_FAULT) || _has(T1_LIMIT)) -> return FAULT
-    //       (T1_LIMIT: set _fault = FaultCode::T1_LIMIT if not already set --
-    //        acceptable exception to "no side effects", or set it in _checkEvents)
-    //     if s != FAULT && s != IDLE && s != BOOT && _has(CMD_STOP) -> return IDLE
-    //
-    //   PER STATE:
-    //     BOOT:     HOST_CONNECTED -> IDLE
-    //     IDLE:     CMD_START and pendulum hanging & still
-    //                 (|_x[1]| near pi, i.e. |t2| < START_MAX_T2, and |_x[3]| < START_MAX_T2D)
-    //                                                        -> SWING_UP
-    //     SWING_UP: CAUGHT -> BALANCE;  SWINGUP_TIMEOUT -> IDLE
-    //     BALANCE:  FELL -> IDLE
-    //     FAULT:    CMD_RESET -> IDLE
-    //
-    //   T1_LIMIT in IDLE? Motor is off, so you may want to only fault on it in
-    //   armed states. Your call.
+    // Questions to settle:
+    //   - Which rules are global, and which states are they excluded from?
+    //   - How do you leave FAULT? (still open)
+    //   - Should T1_LIMIT fault when the motor isn't armed?
+    //   - IDLE -> SWING_UP is automatic on PEND_SETTLED: after a FELL or a
+    //     SWINGUP_TIMEOUT, that means an automatic retry once it settles. Intended?
     return s;
 }
 
 void FurataStateMachine::_transitionTo(State next) {
-    // TODO:
-    //   if (next == _state) return;
-    //   _exit(_state);
-    //   _state = next;
-    //   _entry(_state);
+    // TODO: run the exit action of the old state, switch, run the entry action
+    // of the new one. What should happen if next is the current state?
     (void)next;
 }
 
 void FurataStateMachine::_entry(State s) {
-    // TODO: once, on arrival. Always: _stateEntryMs = millis();
+    // TODO: once, on arrival. Record the entry time for _timeInStateMs().
     //
-    //   BOOT:     nothing (axis was never armed: begin() passes enableOdrive = false)
-    //   IDLE:     stop_motor_single();          // BLOCKS ~150 ms+, waits for heartbeat
-    //               (from BOOT the axis is already idle; harmless, or skip it)
-    //   SWING_UP: start_motor_single();         // BLOCKS ~150 ms+
-    //             _sense(); _seedFilterFromMeasurements();
-    //               -> the KF just "missed" 150 ms of real time; the pendulum is
-    //                  hanging still so reseeding from measurement is exact enough.
-    //             _stateEntryMs = millis();     // after the block, so the timeout is fair
-    //   BALANCE:  optional: reseed KF / reset any integrators. Probably nothing.
-    //   FAULT:    request_motor_idle_nonblocking();   // NOT stop_motor_single():
-    //               it loops forever if the ODrive is dead (heartbeat-lost fault).
-    //
-    // Note: stop_motor_single()/start_motor_single() also call clearErrors(),
-    // which will hide axis errors. Fine for IDLE/SWING_UP, which is why FAULT doesn't use them.
+    // Per state, see the table in the header. Things to watch:
+    //   - stop_motor_single() / start_motor_single() BLOCK ~150 ms and call
+    //     clearErrors(). stop_motor_single() loops forever if the ODrive is dead.
+    //     Which entries can't risk that? (FAULT; BOOT if it can follow a dropped link)
+    //   - SWING_UP: the filter "missed" the blocking time. How do you recover?
+    //     And when should the swing-up timer start?
+    //   - BOOT can now be entered from an armed state, so its entry must disarm.
     (void)s;
 }
 
 float FurataStateMachine::_during(State s) {
-    // TODO: every tick while in s. Return tau. NEVER change _state here.
-    //   BOOT:     return 0
-    //   IDLE:     return 0
-    //   SWING_UP: return _swingUpTorque(_x)
-    //   BALANCE:  return _lqrTorque(_x)
-    //   FAULT:    return 0
+    // TODO: every tick while in s. Return the torque this state asks for.
+    // NEVER change _state here. See the "during" column of the state table.
     (void)s;
     return 0.0f;
 }
 
 void FurataStateMachine::_exit(State s) {
     // TODO: once, on leaving. Undo what entry set up. Likely mostly empty.
-    //   FAULT: _fault = FaultCode::NONE;   // cleared on the way out via RESET
+    // Is there any state whose bookkeeping (e.g. _fault) should be cleared on exit?
     (void)s;
 }
 
 void FurataStateMachine::_actuate(float tau) {
-    // TODO:
-    //   _tauSent = _saturate(tau, SMConfig::TAU_MAX);
-    //   if (_motorArmed(_state)) command_odrv0_torque(_tauSent, false);   // false: _sense() already polled
-    //   else                     _tauSent = 0.0f;                         // axis idle -> no torque acts
-    //   _tauPrev = _tauSent;     // what really acted -> next tick's KF predict
+    // TODO: limit tau (SMConfig), send it only if the state is armed, and record
+    // what ACTUALLY acted on the system, since the filter uses it next tick.
+    //   - _sense() already polled this tick: check command_odrv0_torque's args.
+    //   - What torque acted if the motor isn't armed?
 }
 
 void FurataStateMachine::_sendTelemetry() {
-    // TODO: fill a FurataTelemetry and hand it to the wrapper.
-    //   if (_state == State::BOOT) return;   // a 0x10 byte in a packet would look like the ack
-    //   FurataTelemetry tel;
-    //   tel.state    = (uint8_t)_state;
-    //   tel.sm_fault = (uint8_t)_fault;
-    //   tel.tau_cmd  = _tauCmd;              // (_tauSent isn't in the packet; add a field if you want it)
-    //   tel.t1_meas  = _t1Meas;
-    //   tel.t2_meas  = _t2Meas;
-    //   memcpy(tel.x_hat, _x, sizeof(_x));
-    //   sendTelemetry_furata(tel);
+    // TODO: fill a FurataTelemetry from the SM's members and send it with
+    // sendTelemetry_furata(). Which state must NOT send (see BOOT in the header)?
 }
 
 /* ===================================================================== */
@@ -210,30 +166,16 @@ bool FurataStateMachine::_has(Event e) const {
 }
 
 void FurataStateMachine::_readSerialCommands() {
-    // TODO: NON-BLOCKING line reader (don't use check_for_shutdown_msg(): it
-    // calls stop_motor_single() itself, behind the SM's back).
+    // TODO: NON-BLOCKING: only read what's already available, never wait.
+    // (Don't use check_for_shutdown_msg(): it stops the motor behind the SM's back.)
     //
-    //   while (Serial.available() > 0) {
-    //     char c = Serial.read();
-    //     if (c == 0x01) {                  // logger handshake: raw byte, not a line
-    //       Serial.write(0x10);             // ack EVERY time, in any state (logger restarts)
-    //       _post(Event::HOST_CONNECTED);   // only BOOT acts on it
-    //       continue;                       // don't put it in the line buffer
-    //     }
-    //     if (c == '\n' || c == '\r') {
-    //       if (_rxLen > 0) {
-    //         _rxBuf[_rxLen] = '\0';
-    //         if      (strcmp(_rxBuf, "start") == 0) _post(Event::CMD_START);
-    //         else if (strcmp(_rxBuf, "stop")  == 0) _post(Event::CMD_STOP);
-    //         else if (strcmp(_rxBuf, "reset") == 0) _post(Event::CMD_RESET);
-    //         _rxLen = 0;
-    //       }
-    //     } else if (_rxLen < RX_BUF_LEN - 1) {
-    //       _rxBuf[_rxLen++] = c;
-    //     } else {
-    //       _rxLen = 0;   // overflow: drop the line
-    //     }
-    //   }
+    // Two kinds of input share the stream:
+    //   - the raw handshake byte 0x01 (no newline): ack it, post HOST_CONNECTED.
+    //     Handle it before it can end up in the line buffer.
+    //   - text lines ending in '\n': the logger sends "stop" on shutdown
+    //     -> HOST_DISCONNECTED. Accumulate in _rxBuf / _rxLen across ticks,
+    //     since a line can arrive split over several calls.
+    // What should happen if a line is longer than RX_BUF_LEN?
 }
 
 /* ===================================================================== */
@@ -241,12 +183,6 @@ void FurataStateMachine::_readSerialCommands() {
 /* ===================================================================== */
 
 void FurataStateMachine::_seedFilterFromMeasurements() {
-    // TODO:
-    //   x0 = [ _t1Meas, _wrapPi(_t2Meas - kPi), 0, 0 ]   // assumes at rest
-    //   P0 = diag(SMConfig::P0_DIAG)
-    //   _kf.reset(x0, P0);
-    //   _kf.getState(_x);      // so _x is valid before the first step
-
     // Whenever re-seeding filter, need guaranteed fresh telemetry
     _t2Meas = SMConfig::ENC_SIGN * _enc.read() * SMConfig::RAD_PER_PULSE;
     OdriveFeedback fb;
@@ -289,20 +225,18 @@ uint32_t FurataStateMachine::_timeInStateMs() const {
 /* ===================================================================== */
 
 float FurataStateMachine::_lqrTorque(const float x[NX]) const {
-    // TODO: tau = -(K . x), K from LQRConfig::K. x is already [t1, dt2, t1d, t2d],
-    // dt2 already wrapped by the filter -- matches lqr.hpp ordering.
+    // TODO: state feedback with LQRConfig::K. Check that K's state order and sign
+    // convention match x = [t1, dt2, t1d, t2d] (dt2 already wrapped).
     (void)x;
     return 0.0f;
 }
 
 float FurataStateMachine::_swingUpTorque(const float x[NX]) const {
     // TODO: energy-based swing-up (or return 0 to catch by hand for now).
-    //   Pendulum energy relative to upright (0 at upright, rest, < 0 below):
-    //     E = 0.5 * J2 * t2d^2 + m2 g l2 (cos(t2) - 1)  ... with t2 = dt2 + pi,
-    //       so cos(t2) = -cos(dt2):  E = 0.5 J2 t2d^2 - m2 g l2 (1 + cos(dt2))
-    //   Pump law (Astrom-Furuta style):
-    //     tau = SWINGUP_GAIN * (0 - E) * sign(t2d * cos(t2))
-    //   Then clamp, and consider a term that keeps t1 from drifting toward T1_LIMIT.
+    //   - Write the pendulum's energy relative to resting upright, in terms of dt2.
+    //   - Push in the direction that moves that energy toward zero (Astrom &
+    //     Furuta, "Swinging up a pendulum by energy control", is the reference).
+    //   - Clamp it, and think about keeping t1 away from T1_LIMIT.
     //   Verify the sign on hardware with a tiny gain first!
     (void)x;
     return 0.0f;

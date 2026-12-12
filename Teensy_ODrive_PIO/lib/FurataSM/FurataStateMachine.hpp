@@ -28,7 +28,7 @@
  * tick() ORDER (same skeleton in every state)
  *   1. _sense()              t1 from ODrive, t2 from encoder
  *   2. _estimate()           kf.step(tau_prev, t1, t2), x_hat
- *   3. _checkEvents()      serial cmds, thresholds, faults -> event bits
+ *   3. _checkEvents()        serial, thresholds, faults -> event bits
  *   4. _checkTransitions()   global rules first, then per-state. Pure decision.
  *      _transitionTo()       exit(old) -> switch -> entry(new). At most ONE per tick.
  *   5. _during(state)        returns tau for the (possibly new) state
@@ -42,26 +42,36 @@
  * STATES
  *   state     | entry                     | during          | out
  *   ----------+---------------------------+-----------------+------------------------------------
- *   BOOT      | (nothing: axis already    | tau = 0,        | HOST_CONNECTED -> IDLE
- *             |  idle from begin())       | NO telemetry    |
- *   IDLE      | stop_motor_single()       | tau = 0         | START (+ hanging-still guard) -> SWING_UP
- *   SWING_UP  | start_motor_single(),     | _swingUpTorque  | CAUGHT -> BALANCE
- *             | reseed KF (blocked 150ms) |                 | SWINGUP_TIMEOUT -> IDLE
- *   BALANCE   | (optional) kf reset       | _lqrTorque      | FELL -> IDLE
- *   FAULT     | non-blocking idle request | tau = 0         | RESET -> IDLE
- *   GLOBAL (checked first, any state): ODRIVE_FAULT / T1_LIMIT -> FAULT,  STOP -> IDLE (not from BOOT)
+ *   BOOT      | make sure the axis is     | tau = 0,        | HOST_CONNECTED -> IDLE
+ *             | idle (can arrive here     | NO telemetry    |
+ *             | from an armed state)      |                 |
+ *   IDLE      | axis idle                 | tau = 0         | PEND_SETTLED -> SWING_UP
+ *   SWING_UP  | arm axis, reseed KF       | swing-up law    | CAUGHT -> BALANCE
+ *             |                           |                 | SWINGUP_TIMEOUT -> IDLE
+ *   BALANCE   | (optional)                | LQR             | FELL -> IDLE
+ *   FAULT     | axis idle, NON-blocking   | tau = 0         | TBD (your call)
+ *   GLOBAL (checked first): ODRIVE_FAULT / T1_LIMIT -> FAULT
+ *                           HOST_DISCONNECTED -> BOOT   (from any state but BOOT; FAULT: your call)
+ *
+ *   There are no operator commands: the PC only connects (0x01) and leaves
+ *   ("stop" line, or the serial link drops). Starting is automatic once the
+ *   pendulum has settled hanging down.
  *
  * BOOT -- waiting for the PC logger
  *   Handshake (logger_teensy_node.py): the PC sends 0x01 every 200 ms until it
  *   reads a 0x10 byte back, then flushes its input buffer and starts parsing.
- *   - _readSerialCommands() replies 0x10 to EVERY 0x01, in ANY state (so a
- *     restarted logger reconnects without rebooting the Teensy), and posts
- *     HOST_CONNECTED. Only BOOT acts on it; elsewhere it is dropped.
+ *   - Reply 0x10 to EVERY 0x01, in any state (the logger re-sends 0x01 until it
+ *     hears back), and post HOST_CONNECTED. Only BOOT acts on it.
  *   - 0x01 is a raw byte, not a text line: check it BEFORE the line buffer.
  *   - NO telemetry in BOOT: the logger treats ANY 0x10 byte as the ack, and a
  *     float or timestamp in a packet can contain one -> false ack.
  *   - Sense + estimate still run, so the UKF is settled by the time IDLE starts.
  *   - Faults still apply (heartbeat lost -> FAULT).
+ *
+ * LEAVING (HOST_DISCONNECTED -> BOOT)
+ *   Posted when the logger sends its "stop\n" line on shutdown, and/or when you
+ *   detect the serial link dropped some other way (hard kill, unplug). Look at
+ *   what Teensy's USB Serial exposes about the host side for the second one.
  */
 
 enum class State : uint8_t {
@@ -94,9 +104,9 @@ enum class State : uint8_t {
  *   _checkTransitions checks rules from most to least important and returns
  *   on the first that fires:
  *       1. ODRIVE_FAULT / T1_LIMIT  -> FAULT       (global)
- *       2. CMD_STOP                 -> IDLE        (global, not from BOOT or FAULT)
- *       3. per-state events         (e.g. HOST_CONNECTED, CAUGHT, FELL, CMD_START)
- *   e.g. CMD_STOP and CAUGHT in the same tick while SWING_UP -> IDLE, not BALANCE.
+ *       2. HOST_DISCONNECTED        -> BOOT        (global)
+ *       3. per-state events         (e.g. HOST_CONNECTED, PEND_SETTLED, CAUGHT, FELL)
+ *   e.g. HOST_DISCONNECTED and CAUGHT in the same tick while SWING_UP -> BOOT, not BALANCE.
  *
  * AT MOST ONE TRANSITION PER TICK
  *   We do NOT transition on the first event and keep processing the rest in the
@@ -106,9 +116,8 @@ enum class State : uint8_t {
  * WHY DROPPING IS SAFE
  *   - Condition events (CAUGHT, FELL, T1_LIMIT, faults) are re-posted every tick
  *     while true, so nothing real is lost.
- *   - Command events (CMD_*) fire once. If they don't apply in the current state
- *     they're ignored on purpose: a "start" sent during BALANCE must not fire
- *     later by surprise.
+ *   - One-shot events (HOST_CONNECTED, HOST_DISCONNECTED) fire once. If they don't
+ *     apply in the current state they're ignored on purpose.
  *   A real queue would only be needed for one-shot events that arrive BETWEEN
  *   ticks and must survive until a later state can use them. None here do.
  *
@@ -119,16 +128,14 @@ enum class State : uint8_t {
  *      where it matters.
  */
 enum class Event : uint8_t {
-    CMD_START = 0,     // serial "start"
-    CMD_STOP,          // serial "stop"
-    CMD_RESET,         // serial "reset"
+    PEND_SETTLED = 0,  // pendulum hanging down and still (you define the test)
     CAUGHT,            // near upright and slow enough to catch
     FELL,              // too far from upright
     SWINGUP_TIMEOUT,   // swing-up took too long
     T1_LIMIT,          // arm angle out of range
     ODRIVE_FAULT,      // axis error or heartbeat lost
     HOST_CONNECTED,    // serial 0x01 handshake byte from the PC logger
-    HOST_DISCONNECTED, //
+    HOST_DISCONNECTED, // logger sent "stop", or the serial link dropped
     COUNT              // keep last (must be <= 32)
 };
 
@@ -172,7 +179,7 @@ private:
     float    _tauPrev = 0.0f;  // fed to kf.step() next tick
     uint32_t _events  = 0;     // Event bitmask, this tick only
 
-    // ---- Serial command line buffer ----
+    // ---- Serial line buffer (for the logger's "stop" line) ----
     static constexpr uint8_t RX_BUF_LEN = 16;
     char    _rxBuf[RX_BUF_LEN] = {};
     uint8_t _rxLen = 0;
@@ -192,7 +199,7 @@ private:
     // ---- Events ----
     void _post(Event e);
     bool _has(Event e) const;
-    void _readSerialCommands();   // non-blocking: 0x01 handshake -> HOST_CONNECTED, lines -> CMD_* events
+    void _readSerialCommands();   // non-blocking: 0x01 -> HOST_CONNECTED, "stop" line -> HOST_DISCONNECTED
 
     // ---- Helpers ----
     void     _seedFilterFromMeasurements();  // kf.reset(x0 from _t1Meas/_t2Meas, P0)
