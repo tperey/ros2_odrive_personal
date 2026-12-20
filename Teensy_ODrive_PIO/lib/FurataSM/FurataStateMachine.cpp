@@ -223,7 +223,7 @@ void FurataStateMachine::_entry(State s) {
 }
 
 float FurataStateMachine::_during(State s) {
-    // TODO: every tick while in s. Return the torque this state asks for.
+    // every tick while in s. Return the torque this state asks for.
     // NEVER change _state here. See the "during" column of the state table.
     float tau = 0.0f;
     switch (s) {
@@ -250,10 +250,9 @@ void FurataStateMachine::_exit(State s) {
 }
 
 void FurataStateMachine::_actuate(float tau) {
-    // TODO: limit tau (SMConfig), send it only if the state is armed, and record
+    // Limit tau (SMConfig), send it only if the state is armed, and record
     // what ACTUALLY acted on the system, since the filter uses it next tick.
-    //   - _sense() already polled this tick: check command_odrv0_torque's args.
-    //   - What torque acted if the motor isn't armed?
+    //   - _sense() already polled this tick
 
     // Saturate
     _tauSent = std::clamp(tau, -SMConfig::TAU_MAX, SMConfig::TAU_MAX);
@@ -269,7 +268,7 @@ void FurataStateMachine::_actuate(float tau) {
 }
 
 void FurataStateMachine::_sendTelemetry() {
-    // TODO: fill a FurataTelemetry from the SM's members and send it with
+    // Fill a FurataTelemetry from the SM's members and send it with
     // sendTelemetry_furata(). Which state must NOT send (see BOOT in the header)?
 
     FurataTelemetry ft;
@@ -380,7 +379,7 @@ uint32_t FurataStateMachine::_timeInStateMs() const {
 /* ===================================================================== */
 
 float FurataStateMachine::_lqrTorque(const float x[NX]) const {
-    // TODO: state feedback with LQRConfig::K.
+    // State feedback with LQRConfig::K.
     // K's state order and sign convention
     // must match x = [t1, dt2, t1d, t2d] (dt2 already wrapped).
     float law = 0.0;
