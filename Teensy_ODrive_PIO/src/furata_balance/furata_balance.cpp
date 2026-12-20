@@ -34,6 +34,7 @@ FrictionCompParams fcp = {
     FrictionCompConfig::V_TH_HI,
     FrictionCompConfig::V_TH_LO,
     FrictionCompConfig::TAU_TH,
+    FrictionCompConfig::TAU_S,
 };
 #define ANTICOG_PERCENT_TO_USE 1.0 // No scaling seems to be smoothest - TP 2026-07-29
 

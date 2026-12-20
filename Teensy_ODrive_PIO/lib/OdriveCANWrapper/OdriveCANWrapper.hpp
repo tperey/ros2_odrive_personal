@@ -78,7 +78,7 @@ bool check_for_shutdown_msg();
 void load_anticogging_config(const float* cogging_map, float cogging_percentage = 0.0, float friction = 0.0, float friction_percentage = 0.0);
 
 struct FrictionCompParams {
-    float fs, pct, v_th_hi, v_th_lo, tau_th;
+    float fs, pct, v_th_hi, v_th_lo, tau_th, tau_s;
 };
 void load_friction_comp(const FrictionCompParams& p);   // sets doAntifriction = true
 

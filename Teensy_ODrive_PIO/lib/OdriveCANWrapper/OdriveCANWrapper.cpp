@@ -1014,12 +1014,13 @@ float fric_comp(float tau_cmd, float vel_revs) {
   // Now, do comp based on current state
   switch (state) {
     case FrictionState::STATIC:
-      // Check if nonzero cmd, then add friction kickstart
-      if (fabsf(tau_cmd) > antifriction_config.tau_th) {
-        return copysignf(fs, tau_cmd);
-      } else {
-        return 0.0f;  // Default no comp
-      }
+      // // Check if nonzero cmd, then add friction kickstart
+      // if (fabsf(tau_cmd) > antifriction_config.tau_th) {
+      //   return copysignf(fs, tau_cmd);
+      // } else {
+      //   return 0.0f;  // Default no comp
+      // }
+      return (fs * tanhf(tau_cmd/antifriction_config.tau_s));
       break; // Should never hit, but safe
 
     case FrictionState::MOVING:
