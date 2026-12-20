@@ -1,18 +1,18 @@
 TODO:
 
-CORE as of 2026-11-06:
---DEAL WITH THE MF LAG IN YOUR DECOGGED LOGGING! I added a fix but its untested
---Add in and test friction compensation (likely in the FFWD functinoality)
---Add in and test Kalman filter
---Add in and test StateMachine
---Add in and test LQR controller, potentially using Kalman filter and state machine
+CORE as of 2026-12-20:
+*It balances super well on master as of 2026-12-20! But there is steady state vibrations while balancing. Would be nifty to address this.
+*Add swing up
 
-Sys ID
+OTHER:
+--DEAL WITH THE MF LAG IN YOUR DECOGGED LOGGING! I added a fix but its untested
+
+
+Old Sys ID
 *Most prominent
 --Consider bringing in static friction on pendulum FIT
 --Allow for fitting J1 in FurataAnalyzer
 *For pendulum
---Residuals seem exactly aligned with missing coulomb friction. Try a tanh or constant friction term? WON'T BE ABLE TO USE LQR!
 --Could optimize filter params with linear method to minimize residual? PROB DON'T CARE
 
 NOTES
@@ -20,7 +20,7 @@ NOTES
 --Code generally expects Teensy on ACM1 and Odrive on ACM0
 --Cogging
 
-*****Anytime you calibrate, ONBOARD cogging map goes by-by. Make sure its loaded (OR, likely you will ignore it )
+*****Anytime you calibrate, ONBOARD cogging map goes by-by. Make sure its loaded (OR, likely you will ignore it), if you
 *****There may be some stability issues with Odrive cogging comp. Motor moves a lot if you are moving but set torque to 0 (and sometimes speed increases to infinity).
 1. Tried using velocity info, assuming its constant (no acceleration). But problems
 ----At low velocity setpoints, acceleration is absolutely not negligible.
