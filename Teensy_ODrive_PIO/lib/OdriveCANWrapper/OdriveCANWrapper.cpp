@@ -991,50 +991,46 @@ float fric_comp(float tau_cmd, float vel_revs) {
 
   float fs = antifriction_config.fs * antifriction_config.pct;
   float vel = -kTwoPi*vel_revs; // Assumes vel coming straight from telemetry (rev/s, in wrong direction)
+  static FrictionState state = FrictionState::STATIC;
 
-  return (fs * tanhf(vel/antifriction_config.vs));
+  // First, flip state based on velocity. With hysteresis
+  switch (state) {
+    case FrictionState::STATIC:
+      if (fabsf(vel) > antifriction_config.v_th_hi) {
+        state = FrictionState::MOVING;
+      }
+      break;
 
+    case FrictionState::MOVING:
+      if (fabsf(vel) < antifriction_config.v_th_lo) {
+        state = FrictionState::STATIC;
+      }
+      break;
 
-  // static FrictionState state = FrictionState::STATIC;
+    default:
+      return 0.0f;  // No comp
+  }
 
-  // // First, flip state based on velocity. With hysteresis
-  // switch (state) {
-  //   case FrictionState::STATIC:
-  //     if (fabsf(vel) > antifriction_config.v_th_hi) {
-  //       state = FrictionState::MOVING;
-  //     }
-  //     break;
+  // Now, do comp based on current state
+  switch (state) {
+    case FrictionState::STATIC:
+      // // Check if nonzero cmd, then add friction kickstart
+      // if (fabsf(tau_cmd) > antifriction_config.tau_th) {
+      //   return copysignf(fs, tau_cmd);
+      // } else {
+      //   return 0.0f;  // Default no comp
+      // }
+      return (fs * tanhf(tau_cmd/antifriction_config.tau_s));
+      break; // Should never hit, but safe
 
-  //   case FrictionState::MOVING:
-  //     if (fabsf(vel) < antifriction_config.v_th_lo) {
-  //       state = FrictionState::STATIC;
-  //     }
-  //     break;
+    case FrictionState::MOVING:
+      // Add kickstart against friction
+      //return copysignf(fs, vel);
+      return (fs * tanhf(vel/antifriction_config.vs));
+      break;
 
-  //   default:
-  //     return 0.0f;  // No comp
-  // }
-
-  // // Now, do comp based on current state
-  // switch (state) {
-  //   case FrictionState::STATIC:
-  //     // // Check if nonzero cmd, then add friction kickstart
-  //     // if (fabsf(tau_cmd) > antifriction_config.tau_th) {
-  //     //   return copysignf(fs, tau_cmd);
-  //     // } else {
-  //     //   return 0.0f;  // Default no comp
-  //     // }
-  //     return (fs * tanhf(tau_cmd/antifriction_config.tau_s));
-  //     break; // Should never hit, but safe
-
-  //   case FrictionState::MOVING:
-  //     // Add kickstart against friction
-  //     //return copysignf(fs, vel);
-  //     return (fs * tanhf(vel/antifriction_config.vs));
-  //     break;
-
-  //   default:
-  //     return 0.0f; // No comp
+    default:
+      return 0.0f; // No comp
   }
 }
 
