@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <math.h>
 #include <string.h>
+#include <algorithm>
 
 #include <m8325s_furata/sm_config.hpp>
 #include <m8325s_furata/lqr.hpp>
@@ -50,10 +51,10 @@ void FurataStateMachine::tick() {
     _estimate();
     _checkEvents();
     std::optional<State> next = _handleEvents(_state);
-    //  *      _transitionTo()       exit(old) -> switch -> entry(new). At most ONE per tick.
-    //  *   5. _during(state)        returns tau for the (possibly new) state
-    //  *   6. _actuate(tau)         saturate, send (only if motor armed), store tau_prev
-    //  *   7. _sendTelemetry()      last, every tick EXCEPT in BOOT (see BOOT below)
+    _transitionTo(next);
+    float tau = _during(_state);  // returns tau for the (possibly new) state
+    _actuate(tau);
+    _sendTelemetry();
 }
 
 /* ===================================================================== */
@@ -131,10 +132,15 @@ std::optional<State> FurataStateMachine::_handleEvents(State s) {
 
     // By state changes
     switch (s) {
-        case (State::BOOT):
+        case State::BOOT:
             if (_has(Event::HOST_CONNECTED)) {
                 Serial.write(MY_HANDSHAKE); // Indicate connection to logger
                 next = State::IDLE;
+            }
+            break;
+        case State::IDLE:
+            if (_has(Event::PEND_SETTLED)) {
+                next = State::SWING_UP;
             }
             break;
         default:
@@ -144,10 +150,18 @@ std::optional<State> FurataStateMachine::_handleEvents(State s) {
     return next;
 }
 
-void FurataStateMachine::_transitionTo(State next) {
-    // TODO: run the exit action of the old state, switch, run the entry action
-    // of the new one. What should happen if next is the current state?
-    (void)next;
+void FurataStateMachine::_transitionTo(std::optional<State> next) {
+    // Run the exit action of the old state, switch, run the entry action
+    // of the new one.
+
+    // Exit if no transition
+    if (!next) {
+        return;
+    }
+
+    _exit(_state);
+    _state = *next;
+    _entry(_state);
 }
 
 void FurataStateMachine::_entry(State s) {
@@ -160,20 +174,46 @@ void FurataStateMachine::_entry(State s) {
     //   - SWING_UP: the filter "missed" the blocking time. How do you recover?
     //     And when should the swing-up timer start?
     //   - BOOT can now be entered from an armed state, so its entry must disarm.
-    (void)s;
+
+    switch (s) {
+        case State::BOOT:
+            stop_motor_single(); // TODO: confirm/test how to handle blocking here
+            break;
+        case State::IDLE:
+            stop_motor_single(); // Can be redundant, but thats ok
+            break;
+        case State::SWING_UP:
+            start_motor_single();
+            // Recover filter after blocking code to start motor
+            _seedFilterFromMeasurements();
+            break;
+        default:
+            break;
+    }
+
+    // Anytime _entry is called, we've undergone a transition. So reset time
+    _stateEntryMs = millis();
 }
 
 float FurataStateMachine::_during(State s) {
     // TODO: every tick while in s. Return the torque this state asks for.
     // NEVER change _state here. See the "during" column of the state table.
-    (void)s;
-    return 0.0f;
+    float tau = 0.0f;
+
+    // TODO: implement controllers in appropriate states
+    
+    return tau;
 }
 
 void FurataStateMachine::_exit(State s) {
     // TODO: once, on leaving. Undo what entry set up. Likely mostly empty.
     // Is there any state whose bookkeeping (e.g. _fault) should be cleared on exit?
-    (void)s;
+    switch (s) {
+        // BOOT: nothing? TODO: confirm
+        // IDLE: nothing? TODO: confirm
+        default:
+            break;
+    }
 }
 
 void FurataStateMachine::_actuate(float tau) {
@@ -181,11 +221,35 @@ void FurataStateMachine::_actuate(float tau) {
     // what ACTUALLY acted on the system, since the filter uses it next tick.
     //   - _sense() already polled this tick: check command_odrv0_torque's args.
     //   - What torque acted if the motor isn't armed?
+
+    // Saturate
+    _tauSent = std::clamp(tau, -SMConfig::TAU_MAX, SMConfig::TAU_MAX);
+
+    // Send, but only if in appropriate state
+    if (_motorArmed(_state)) {
+        command_odrv0_torque(_tauSent, false); // Telemetry already polled this cycle
+    }
+
+    // Set tau prev
+    _tauPrev = _tauSent;
+
 }
 
 void FurataStateMachine::_sendTelemetry() {
     // TODO: fill a FurataTelemetry from the SM's members and send it with
     // sendTelemetry_furata(). Which state must NOT send (see BOOT in the header)?
+
+    FurataTelemetry ft;
+    ft.state = static_cast<uint8_t>(_state);
+    ft.sm_fault = static_cast<uint8_t>(_fault);
+    ft.tau_cmd = _tauSent;
+    memcpy(ft.x_hat, _x, sizeof(_x));
+    ft.t1_meas = _t1Meas;
+    ft.t2_meas = _t2Meas;
+
+    if (_state != State::BOOT) {
+        sendTelemetry_furata(ft);
+    }
 }
 
 /* ===================================================================== */

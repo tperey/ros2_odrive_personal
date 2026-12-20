@@ -207,7 +207,7 @@ private:
     void  _estimate();
     void  _checkEvents();
     std::optional<State> _handleEvents(State s);   // effects + internal reactions, returns next state
-    void  _transitionTo(State next);
+    void  _transitionTo(std::optional<State> next);
     void  _entry(State s);
     float _during(State s);
     void  _exit(State s);
