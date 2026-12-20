@@ -1025,8 +1025,7 @@ float fric_comp(float tau_cmd, float vel_revs) {
 
     case FrictionState::MOVING:
       // Add kickstart against friction
-      //return copysignf(fs, vel);
-      return (fs * tanhf(vel/antifriction_config.vs));
+      return copysignf(fs, vel);
       break;
 
     default:

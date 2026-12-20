@@ -33,7 +33,6 @@ FrictionCompParams fcp = {
     FrictionCompConfig::PCT,
     FrictionCompConfig::V_TH_HI,
     FrictionCompConfig::V_TH_LO,
-    FrictionCompConfig::V_S,
     FrictionCompConfig::TAU_TH,
     FrictionCompConfig::TAU_S,
 };
