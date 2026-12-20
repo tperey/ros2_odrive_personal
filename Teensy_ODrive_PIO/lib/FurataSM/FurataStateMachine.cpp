@@ -89,7 +89,21 @@ void FurataStateMachine::_checkEvents() {
     if ( fabsf(t2_from_btm) < SMConfig::START_MAX_T2
          && fabsf(_x[3]) < SMConfig::START_MAX_T2D ) {
         _post(Event::PEND_SETTLED);
-        // TODO: Start TIMER instead.
+        // TODO: Start TIMER instead, and/or check TRANSITION
+    }
+
+    // CAUGHT
+    if ( fabsf(_x[1]) <= SMConfig::CATCH_ANGLE) {
+        _post(Event::CAUGHT);
+        // TODO: consider velocity
+        // TODO: handle event flooding?
+    }
+
+    // FALLEN
+    if ( fabsf(_x[1]) >= SMConfig::FALL_ANGLE) {
+        _post(Event::FELL);
+        // TODO: consider velocity
+        // TODO: handle event flooding?
     }
 
     // Sources to cover (thresholds live in SMConfig):
@@ -143,6 +157,16 @@ std::optional<State> FurataStateMachine::_handleEvents(State s) {
                 next = State::SWING_UP;
             }
             break;
+        case State::SWING_UP:
+            if (_has(Event::CAUGHT)) {
+                next = State::BALANCE;
+            }
+            break;
+        case State::BALANCE:
+            if (_has(Event::FELL)) {
+                next = State::IDLE;
+            }
+            break;
         default:
             break;
     }
@@ -187,6 +211,9 @@ void FurataStateMachine::_entry(State s) {
             // Recover filter after blocking code to start motor
             _seedFilterFromMeasurements();
             break;
+        case State::BALANCE:
+            _t1_center = _x[0];
+            break;
         default:
             break;
     }
@@ -199,8 +226,14 @@ float FurataStateMachine::_during(State s) {
     // TODO: every tick while in s. Return the torque this state asks for.
     // NEVER change _state here. See the "during" column of the state table.
     float tau = 0.0f;
-
-    // TODO: implement controllers in appropriate states
+    switch (s) {
+        case State::BALANCE:
+            tau = _lqrTorque(_x);
+            break;
+        default:
+            // TODO: Swing up
+            break;
+    }
     
     return tau;
 }
@@ -347,10 +380,19 @@ uint32_t FurataStateMachine::_timeInStateMs() const {
 /* ===================================================================== */
 
 float FurataStateMachine::_lqrTorque(const float x[NX]) const {
-    // TODO: state feedback with LQRConfig::K. Check that K's state order and sign
-    // convention match x = [t1, dt2, t1d, t2d] (dt2 already wrapped).
-    (void)x;
-    return 0.0f;
+    // TODO: state feedback with LQRConfig::K.
+    // K's state order and sign convention
+    // must match x = [t1, dt2, t1d, t2d] (dt2 already wrapped).
+    float law = 0.0;
+    for (int i = 0; i < NX; i++) {
+        float xi = x[i];
+        if (i==0) {
+            xi = x[i] - _t1_center;
+        }
+        law -= xi*LQRConfig::K[i];
+    }
+
+    return law;
 }
 
 float FurataStateMachine::_swingUpTorque(const float x[NX]) const {

@@ -225,6 +225,7 @@ private:
     uint32_t _timeInStateMs() const;
 
     // ---- Control laws (pure math on x_hat) ----
+    float _t1_center = 0.0f;
     float _lqrTorque(const float x[NX]) const;
     float _swingUpTorque(const float x[NX]) const;
 

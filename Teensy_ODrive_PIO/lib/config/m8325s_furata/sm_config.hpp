@@ -27,7 +27,7 @@ constexpr float ENC_SIGN      = 1.0f;   // TODO: verify +t2 direction matches th
 constexpr float ANTICOG_PCT = 1.0f;     // same as your SID mains
 
 // ---- Actuation ----
-constexpr float TAU_MAX = 0.3f;         // TODO [N-m] hard torque clamp applied every tick
+constexpr float TAU_MAX = 0.5f;         // TODO [N-m] hard torque clamp applied every tick
 
 // ---- PEND_SETTLED guards for starting SWING_UP ----
 constexpr float START_MAX_T2  = 0.05f;  // TODO [rad]   |t2|  (raw, from hanging)
