@@ -40,7 +40,7 @@ constexpr float SWINGUP_KICK_TORQUE = 0.1;   // [N-m]
 constexpr float    SWINGUP_GAIN       = 10.0f;   // TODO energy-pumping gain (0 = hand catch)
 
 // ---- SWING_UP -> BALANCE (catch) ----
-constexpr float CATCH_ANGLE = 0.30f;    // TODO [rad]   |dt2| below this ...
+constexpr float CATCH_ANGLE = 0.50f;    // TODO [rad]   |dt2| below this ...
 constexpr float CATCH_RATE  = 3.0f;     // TODO [rad/s] ... AND |t2d| below this
 
 // ---- BALANCE -> IDLE (fell) ----
