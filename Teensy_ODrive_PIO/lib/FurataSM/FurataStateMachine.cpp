@@ -5,6 +5,7 @@
 #include <string.h>
 #include <algorithm>
 
+#include <m8325s_furata/arm2.hpp>
 #include <m8325s_furata/sm_config.hpp>
 #include <m8325s_furata/lqr.hpp>
 #include <m8325s_furata/cogging_config.hpp>
@@ -230,8 +231,10 @@ float FurataStateMachine::_during(State s) {
         case State::BALANCE:
             tau = _lqrTorque(_x);
             break;
+        case State::SWING_UP:
+            tau = _swingUpTorque(_x);
+            break;
         default:
-            // TODO: Swing up
             break;
     }
     
@@ -401,8 +404,16 @@ float FurataStateMachine::_swingUpTorque(const float x[NX]) const {
     //     Furuta, "Swinging up a pendulum by energy control", is the reference).
     //   - Clamp it, and think about keeping t1 away from T1_LIMIT.
     //   Verify the sign on hardware with a tiny gain first!
-    (void)x;
-    return 0.0f;
+
+    // Kick at bottom
+    if (_timeInStateMs() < SMConfig::SWINGUP_KICK_TIME) {
+        return SMConfig::SWINGUP_KICK_TORQUE;
+    }
+
+    // Use Åström–Furuta energy pumping
+    float energy = 0.5f*Arm2Config::J2zz_hat*(x[3]*x[3]) + Arm2Config::m2*9.81f*Arm2Config::l2*(cosf(x[1]) - 1);
+    float law = SMConfig::SWINGUP_GAIN * energy * x[3] * cosf(x[1]);
+    return law;
 }
 
 /* ===================================================================== */

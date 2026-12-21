@@ -35,7 +35,9 @@ constexpr float START_MAX_T2D = 0.10f;  // TODO [rad/s] |t2d|
 
 // ---- SWING_UP ----
 constexpr uint32_t SWINGUP_TIMEOUT_MS = 15000;  // TODO [ms] give up -> IDLE
-constexpr float    SWINGUP_GAIN       = 0.0f;   // TODO energy-pumping gain (0 = hand catch)
+constexpr uint32_t SWINGUP_KICK_TIME = 50;      // [ms]
+constexpr float SWINGUP_KICK_TORQUE = 0.2;   // [N-m]
+constexpr float    SWINGUP_GAIN       = 1.0f;   // TODO energy-pumping gain (0 = hand catch)
 
 // ---- SWING_UP -> BALANCE (catch) ----
 constexpr float CATCH_ANGLE = 0.30f;    // TODO [rad]   |dt2| below this ...
