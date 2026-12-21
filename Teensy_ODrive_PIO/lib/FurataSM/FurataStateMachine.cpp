@@ -398,21 +398,10 @@ float FurataStateMachine::_lqrTorque(const float x[NX]) const {
 }
 
 float FurataStateMachine::_swingUpTorque(const float x[NX]) const {
-    // TODO: energy-based swing-up (or return 0 to catch by hand for now).
-    //   - Write the pendulum's energy relative to resting upright, in terms of dt2.
-    //   - Push in the direction that moves that energy toward zero (Astrom &
-    //     Furuta, "Swinging up a pendulum by energy control", is the reference).
-    //   - Clamp it, and think about keeping t1 away from T1_LIMIT.
-    //   Verify the sign on hardware with a tiny gain first!
-
-    // Kick at bottom
-    if (_timeInStateMs() < SMConfig::SWINGUP_KICK_TIME) {
-        return SMConfig::SWINGUP_KICK_TORQUE;
-    }
-
     // Use Åström–Furuta energy pumping
     float energy = 0.5f*Arm2Config::J2zz_hat*(x[3]*x[3]) + Arm2Config::m2*9.81f*Arm2Config::l2*(cosf(x[1]) - 1);
-    float law = SMConfig::SWINGUP_GAIN * energy * x[3] * cosf(x[1]);
+    float law = -SMConfig::SWINGUP_GAIN * energy * x[3] * cosf(x[1]);
+
     return law;
 }
 

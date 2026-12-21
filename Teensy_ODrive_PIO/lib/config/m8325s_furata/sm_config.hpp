@@ -27,7 +27,7 @@ constexpr float ENC_SIGN      = 1.0f;   // TODO: verify +t2 direction matches th
 constexpr float ANTICOG_PCT = 1.0f;     // same as your SID mains
 
 // ---- Actuation ----
-constexpr float TAU_MAX = 0.5f;         // TODO [N-m] hard torque clamp applied every tick
+constexpr float TAU_MAX = 0.75f;         // TODO [N-m] hard torque clamp applied every tick
 
 // ---- PEND_SETTLED guards for starting SWING_UP ----
 constexpr float START_MAX_T2  = 0.05f;  // TODO [rad]   |t2|  (raw, from hanging)
@@ -35,9 +35,9 @@ constexpr float START_MAX_T2D = 0.10f;  // TODO [rad/s] |t2d|
 
 // ---- SWING_UP ----
 constexpr uint32_t SWINGUP_TIMEOUT_MS = 15000;  // TODO [ms] give up -> IDLE
-constexpr uint32_t SWINGUP_KICK_TIME = 50;      // [ms]
-constexpr float SWINGUP_KICK_TORQUE = 0.2;   // [N-m]
-constexpr float    SWINGUP_GAIN       = 1.0f;   // TODO energy-pumping gain (0 = hand catch)
+constexpr uint32_t SWINGUP_KICK_TIME = 5;      // [ms]
+constexpr float SWINGUP_KICK_TORQUE = 0.1;   // [N-m]
+constexpr float    SWINGUP_GAIN       = 10.0f;   // TODO energy-pumping gain (0 = hand catch)
 
 // ---- SWING_UP -> BALANCE (catch) ----
 constexpr float CATCH_ANGLE = 0.30f;    // TODO [rad]   |dt2| below this ...
