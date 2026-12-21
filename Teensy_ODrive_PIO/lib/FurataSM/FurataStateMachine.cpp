@@ -107,6 +107,16 @@ void FurataStateMachine::_checkEvents() {
         // TODO: handle event flooding?
     }
 
+    // BALANCE TIMEOUT
+    if (_timeInStateMs() > SMConfig::TIMEOUT_TO_FALL_MS) {
+        _post(Event::BALANCE_TIMEOUT);
+    }
+
+    // RESET TIMEOUT
+    if (_timeInStateMs() > SMConfig::TIMEOUT_IN_RESET_MS) {
+        _post(Event::RESET_TIMEOUT);
+    }
+
     // Sources to cover (thresholds live in SMConfig):
     //   - ODrive health: the wrapper has a reader for axis error / heartbeat age
     //   - Estimate sanity: what happens to the filter if x_hat goes non-finite?
@@ -165,6 +175,13 @@ std::optional<State> FurataStateMachine::_handleEvents(State s) {
             break;
         case State::BALANCE:
             if (_has(Event::FELL)) {
+                next = State::IDLE;
+            } else if (_has(Event::BALANCE_TIMEOUT)) {
+                next = State::RESET;
+            }
+            break;
+        case State::RESET:
+            if (_has(Event::RESET_TIMEOUT)) {
                 next = State::IDLE;
             }
             break;
@@ -233,6 +250,9 @@ float FurataStateMachine::_during(State s) {
             break;
         case State::SWING_UP:
             tau = _swingUpTorque(_x);
+            break;
+        case State::RESET:
+            tau = SMConfig::RESET_TORQUE;
             break;
         default:
             break;
@@ -368,7 +388,7 @@ bool FurataStateMachine::_motorArmed(State s) const {
     // Intent is mostly to ensure _tauSent reflects this.
 
     // Commandable states are {SWING_UP, BALANCE}
-    return (s == State::SWING_UP) || (s == State::BALANCE);
+    return (s == State::SWING_UP) || (s == State::BALANCE) || (s == State::RESET);
 }
 
 uint32_t FurataStateMachine::_timeInStateMs() const {

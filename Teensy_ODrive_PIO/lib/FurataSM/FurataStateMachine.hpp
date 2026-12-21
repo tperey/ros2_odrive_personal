@@ -95,6 +95,7 @@ enum class State : uint8_t {
     BALANCE  = 2,
     FAULT    = 3,
     BOOT     = 4,   // initial state; appended so logged state numbers don't shift
+    RESET    = 5    // force pendulum to fall for another swing up run
 };
 
 /*
@@ -153,6 +154,8 @@ enum class Event : uint8_t {
     ODRIVE_FAULT,      // axis error or heartbeat lost
     HOST_CONNECTED,    // serial 0x01 handshake byte from the PC logger
     HOST_DISCONNECTED, // logger sent "stop", or the serial link dropped
+    BALANCE_TIMEOUT,  // stop a balance run, to redo swing up, for data logging
+    RESET_TIMEOUT,     // return to idle after forcing pendulum to fall, for data logging
     COUNT              // keep last (must be <= 32)
 };
 
