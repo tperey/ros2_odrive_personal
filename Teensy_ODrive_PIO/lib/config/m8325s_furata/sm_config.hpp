@@ -30,7 +30,7 @@ constexpr float ANTICOG_PCT = 1.0f;     // same as your SID mains
 constexpr float TAU_MAX = 0.75f;         // TODO [N-m] hard torque clamp applied every tick
 
 // ---- PEND_SETTLED guards for starting SWING_UP ----
-constexpr float START_MAX_T2  = 0.05f;  // TODO [rad]   |t2|  (raw, from hanging)
+constexpr float START_MAX_T2  = 0.20f;  // TODO [rad]   |t2|  (raw, from hanging)
 constexpr float START_MAX_T2D = 0.10f;  // TODO [rad/s] |t2d|
 
 // ---- SWING_UP ----
