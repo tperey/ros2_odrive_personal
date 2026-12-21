@@ -445,11 +445,11 @@ def main(args=None):
         # Stop motor via Teensy msg
         node.stop_motor_control()
 
-        # Save log
-        print("Saving and plotting log...")
-        DATA_DIR = Path.home() / "ws_ros2_odrive" / "src" / "ps5_odrive_control" / "ps5_odrive_control" / "logs"
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        node.save_plot_log(save_dir=DATA_DIR)
+        # Save log to the directory the node was launched from
+        if parsed.save_log:
+            DATA_DIR = Path.cwd()
+            print(f"Saving and plotting log to {DATA_DIR}...")
+            node.save_plot_log(save_dir=DATA_DIR)
 
         node.destroy_node()
         rclpy.shutdown()
