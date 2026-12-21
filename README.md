@@ -1,12 +1,5 @@
 TODO:
-
-CORE as of 2026-12-20:
-*It balances super well on master as of 2026-12-20! But there is steady state vibrations while balancing. Would be nifty to address this.
-*Add swing up
-
-OTHER:
 --DEAL WITH THE MF LAG IN YOUR DECOGGED LOGGING! I added a fix but its untested
-
 
 Old Sys ID
 *Most prominent
