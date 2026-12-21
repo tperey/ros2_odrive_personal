@@ -48,8 +48,8 @@ constexpr float FALL_ANGLE = 0.60f;     // TODO [rad] |dt2| above this
 
 // ---- RESET (for forcing runs) ----
 constexpr uint32_t TIMEOUT_TO_FALL_MS = 10000; // [ms]. For forcing multiple runs for data logging
-constexpr float RESET_TORQUE = 0.05; // [N-m]
-constexpr uint32_t TIMEOUT_IN_RESET_MS = 50; // [ms]. Time giving torque to force pendulum to fall
+constexpr float RESET_TORQUE = 0.075; // [N-m]
+constexpr uint32_t TIMEOUT_IN_RESET_MS = 200; // [ms]. Time giving torque to force pendulum to fall
 
 // ---- Faults (any active state -> FAULT) ----
 constexpr float    T1_LIMIT             = 6.28f;  // TODO [rad] |t1| above this (arm wandered off)

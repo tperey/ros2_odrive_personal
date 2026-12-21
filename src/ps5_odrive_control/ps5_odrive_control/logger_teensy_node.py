@@ -287,7 +287,9 @@ class LoggerNode(Node):
         msg.pend_pos = value[8]
         msg.pend_vel = value[9]
         msg.pend_acc = value[10]
-        msg.t1_meas = value[13]  # [11], [12] are sm_state/sm_fault (not in msg)
+        msg.sm_state = float(value[11])
+        msg.sm_fault = float(value[12])
+        msg.t1_meas = value[13]
         msg.t2_meas = value[14]
 
         self.publisher.publish(msg)
@@ -385,32 +387,46 @@ class LoggerNode(Node):
             plt.show()
 
             """ PENDULUM """
-            if self._incl_pendulum:
-                # Create figure with subplots
-                fig, axes = plt.subplots(2, 1, figsize=(12, 6), sharex = True)
-                
-                # Plot 1: Position
-                axes[0].plot(t, pend_pos, 'p-', linewidth=1.5, label='Pendulum position')
-                axes[0].set_ylabel('Position (rad)', fontsize=12)
-                axes[0].set_xlabel('Time (s)', fontsize=12)
-                axes[0].grid(True, alpha=0.3)
-                axes[0].legend(loc='upper right')
-                axes[0].set_title('Logs', fontsize=14, fontweight='bold')
-                
-                # Plot 2: Tau
-                axes[1].plot(t, pend_vel, 'g-', linewidth=1.5, label='Pendulum velocity')
-                axes[1].set_ylabel('Velocity (rad/s)', fontsize=12)
-                axes[1].set_xlabel('Time (s)', fontsize=12)
-                axes[1].grid(True, alpha=0.3)
-                axes[1].legend(loc='upper right')
-                
-                # Save figure
-                plot_filename = os.path.join(save_dir, f'log_pendplot_{timestamp}.png')
-                plt.savefig(plot_filename, dpi=300, bbox_inches='tight')
-                print(f"Plot saved to: {plot_filename}")
+            self.plot_pendulum(save_path=os.path.join(save_dir, f'log_pendplot_{timestamp}.png'))
 
-                plt.show()
-    
+    def plot_pendulum(self, save_path=None):
+        """
+        Plot pendulum position (top) and velocity (bottom). Optionally save to save_path.
+        """
+        if not (self._incl_pendulum or self._fullFurata):
+            print("No pendulum data in packet (run with --pend or --full). Skipping pendulum plot.")
+            return
+        if len(self.log_dict['time']) == 0:
+            print("No telemetry logged. Skipping pendulum plot.")
+            return
+
+        t = np.array(self.log_dict['time'])
+        t = (t - t[0])/1000  # ms -> s, relative to start
+        pend_pos = np.array(self.log_dict['pend_pos'])
+        pend_vel = np.array(self.log_dict['pend_vel'])
+
+        fig, axes = plt.subplots(2, 1, figsize=(12, 6), sharex=True)
+
+        # Top: position
+        axes[0].plot(t, pend_pos, 'b-', linewidth=1.5, label='Pendulum position')
+        axes[0].set_ylabel('Position (rad)', fontsize=12)
+        axes[0].grid(True, alpha=0.3)
+        axes[0].legend(loc='upper right')
+        axes[0].set_title('Pendulum', fontsize=14, fontweight='bold')
+
+        # Bottom: velocity
+        axes[1].plot(t, pend_vel, 'g-', linewidth=1.5, label='Pendulum velocity')
+        axes[1].set_ylabel('Velocity (rad/s)', fontsize=12)
+        axes[1].set_xlabel('Time (s)', fontsize=12)
+        axes[1].grid(True, alpha=0.3)
+        axes[1].legend(loc='upper right')
+
+        if save_path is not None:
+            plt.savefig(save_path, dpi=300, bbox_inches='tight')
+            print(f"Plot saved to: {save_path}")
+
+        plt.show()
+
 
     """ SAFE SHUTDOWN """
     def stop_motor_control(self):
@@ -449,7 +465,9 @@ def main(args=None):
         if parsed.save_log:
             DATA_DIR = Path.cwd()
             print(f"Saving and plotting log to {DATA_DIR}...")
-            node.save_plot_log(save_dir=DATA_DIR)
+            node.save_plot_log(save_dir=DATA_DIR)  # Includes pendulum plot
+        else:
+            node.plot_pendulum()
 
         node.destroy_node()
         rclpy.shutdown()

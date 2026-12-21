@@ -9,5 +9,7 @@ float32 cmd
 float32 pend_pos
 float32 pend_vel
 float32 pend_acc
+float32 sm_state
+float32 sm_fault
 float32 t1_meas
 float32 t2_meas
