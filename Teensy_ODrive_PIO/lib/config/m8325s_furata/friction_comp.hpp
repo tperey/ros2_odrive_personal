@@ -7,5 +7,5 @@ constexpr float PCT      = 0.85f;              // TODO TUNE ON FURATA.
 // Note Odrive velocity estimate mean RMS value is 0.120 rad/s. Use multiple for thresholds
 constexpr float V_TH_HI  = 0.48f;              // [rad/s] enter MOVING above this. 4x RMS
 constexpr float V_TH_LO  = 0.24f;              // [rad/s] leave MOVING below this. 2x RMS
-constexpr float TAU_TH   = 0.01f;              // TODO TUNE ON FURATA [N-m]  breakaway only if |tau_cmd| > this
+constexpr float TAU_TH   = 0.1f;              // [N-m] breakaway if |tau_cmd| > this. 0.1 gave best vibration vs limit cycle balance
 }
