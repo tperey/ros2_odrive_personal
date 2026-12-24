@@ -47,7 +47,7 @@ constexpr float CATCH_RATE  = 3.0f;     // TODO [rad/s] ... AND |t2d| below this
 constexpr float FALL_ANGLE = 0.60f;     // TODO [rad] |dt2| above this
 
 // ---- RESET (for forcing runs) ----
-constexpr uint32_t TIMEOUT_TO_FALL_MS = 10000; // [ms]. For forcing multiple runs for data logging
+constexpr uint32_t TIMEOUT_TO_FALL_MS = UINT32_MAX; // [ms]. UINT32_MAX disables. For forcing multiple runs for data logging
 constexpr float RESET_TORQUE = 0.075; // [N-m]
 constexpr uint32_t TIMEOUT_IN_RESET_MS = 200; // [ms]. Time giving torque to force pendulum to fall
 
