@@ -8,10 +8,18 @@
 - DEAL WITH THE MF LAG IN YOUR DECOGGED LOGGING! I added a fix but you should confirm it worked in your newest logs
 - Build your GitHub website/blog post!
 - SWING_UP Control: learn what the equation is actually doing it, and tune/adjust it for better performance
+  - Try u = -k (E - Eref) sign(v cos(theta))
+  - Try adding a POSITIVE offset to Eref. Controller than tries to reach top with some KE, so offsets friction losses / swings up more aggressively. Astrom recommends 10-20% of starting PE error.
+  - You could try injecting energy offsets to directly account for friction (i.e. )
+  - Astrom paper assumes you directly control acceleration of the pendulum pivot point, which isn't perfectly true, since you control motor torque, which only controls pendulum accleration via coupling per the dynamcis. Use Cortez paper to map u from Astrom (the pivot acceleration desired) to motor torque.
 - Explore WHY `furata_balance` is so much better:
   - Change the GAINS (implies it was your Sys ID)
   - Change the LOOP Speed (down from 1 kHz)
   - Turn off FRICTION and/or COGGING COMP in the configs 
+- More controls exploration:
+  - Analysis of initial results show a ~12 Hz oscillation in command. Explore why...
+    - Collect data on disturbance rejection (balanced, and I hit it). Look for oscillations, to check for a MECHANICAL mode
+    - Otherwise, look into CURRENT CONTROLLER LAG
 
 ### Lower priority
 - Close-out TODO's in Furata State Machine, and/or clean-up code and comments
@@ -79,6 +87,7 @@ These all run Sys ID experiments; the torque/position profile is in the name (`l
 - `MotorAnalyzer` = fits J, b (and optionally static friction) for the motor + load, after removing cogging; linear (derivative) and nonlinear (forward-sim) methods to cross-check
 - `PendulumAnalyzer` = fits J, b for the pendulum alone from free-swing drops; same two methods
 - `FurataAnalyzer` = fits the remaining full Furata pendulum params, using cogging + friction-corrected torque
+- `FurataPostprocessor` = splits full-control logs (one or more folders) into runs by `sm_state`, then plots them in seeded random order: whole runs, catch zooms, LQR control-term breakdown, and swing-up energy analysis (`python FurataPostprocessor.py [log_dirs...] --plot {runs,catch,terms,swingup}`)
 - `PostprocessLinearTau` = loader/plot helper for `linear_sysid_torque` pickles
 - `PostprocessStepVel` = loader/plot helper for `step_sysid_velocity` pickles; splits data by velocity command
 - `plot_log` = quick viewer for `.pkl` logs saved by `logger_teensy_node` (`python plot_log.py path/to/logs_*.pkl`)
