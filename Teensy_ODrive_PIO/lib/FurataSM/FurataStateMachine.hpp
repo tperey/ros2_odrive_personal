@@ -10,7 +10,6 @@
 /*
  * FurataStateMachine -- drives the ODrive Furata pendulum
  * -------------------------------------------------------
- * TEMPLATE: function bodies are TODOs to fill in (see FurataStateMachine.cpp).
  *
  * OWNERSHIP
  *   main creates the Encoder and the filter (KF / EKF / UKF) and passes them in
@@ -146,7 +145,7 @@ enum class State : uint8_t {
  *      where it matters. Decide: transition, effect + transition, or internal.
  */
 enum class Event : uint8_t {
-    PEND_SETTLED = 0,  // pendulum hanging down and still (you define the test)
+    PEND_SETTLED = 0,  // pendulum hanging down and still
     CAUGHT,            // near upright and slow enough to catch
     FELL,              // too far from upright
     SWINGUP_TIMEOUT,   // swing-up took too long

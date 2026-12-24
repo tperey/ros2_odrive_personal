@@ -10,11 +10,7 @@
 #include <m8325s_furata/lqr.hpp>
 #include <m8325s_furata/cogging_config.hpp>
 
-/*
- * TEMPLATE: every body below is a TODO. The stubs compile and return safe
- * defaults (tau = 0, no transitions) so you can fill in one piece at a time.
- * See the header for the call diagram and state table.
- */
+// See the header for the call diagram and state table.
 
 static constexpr float kPi = 3.14159265358979f;
 
@@ -45,9 +41,8 @@ void FurataStateMachine::begin(const FrictionCompParams& fcp, const float* coggi
 }
 
 void FurataStateMachine::tick() {
-    // TODO: the fixed skeleton. Same in every state.
-    
-    _events = 0;                               // events live for one tick
+    // The fixed skeleton. Same in every state.
+    _events = 0;                              // events live for one tick
     _sense();
     _estimate();
     _checkEvents();
@@ -81,7 +76,7 @@ void FurataStateMachine::_estimate() {
 }
 
 void FurataStateMachine::_checkEvents() {
-    // TODO: turn the world into event bits. Post everything that's true right
+    // Turn the world into event bits. Post everything that's true right
     // now, regardless of state; _handleEvents decides what matters.
     _readSerialCommands();  // HOST_CONNECTED, HOST_DISCONNECTED
 
@@ -117,11 +112,10 @@ void FurataStateMachine::_checkEvents() {
         _post(Event::RESET_TIMEOUT);
     }
 
-    // Sources to cover (thresholds live in SMConfig):
+    // TODO: sources still to cover (thresholds live in SMConfig):
     //   - ODrive health: the wrapper has a reader for axis error / heartbeat age
     //   - Estimate sanity: what happens to the filter if x_hat goes non-finite?
     //   - Arm range (t1)
-    //   - Pendulum: catchable near upright (CAUGHT), fallen (FELL). Which x_hat entries?
     //   - Time in state (SWINGUP_TIMEOUT)
     //   - Serial link dropped (HOST_DISCONNECTED), if not covered by the reader
     //
@@ -130,23 +124,20 @@ void FurataStateMachine::_checkEvents() {
 }
 
 std::optional<State> FurataStateMachine::_handleEvents(State s) {
-    // TODO: implement the state table in the header. Each rule: "in state S, on
+    // The state table in the header. Each rule: "in state S, on
     // event E: (optionally) do something, then (optionally) go somewhere".
     //   - Check rules from most to least important (that ordering IS the priority).
     //   - A rule that changes state returns; the first one to fire wins.
     //   - An internal reaction (act, stay) does NOT return, so it can't block a
     //     lower-priority transition.
-    //   - Return s if nothing changes state.
+    //   - Returns no state (nullopt) if nothing changes state.
     //   - Effects run BEFORE exit(old). Anything that's true of the new state
     //     however you got there belongs in _entry instead.
     //
-    // Questions to settle:
-    //   - Which rules are global, and which states are they excluded from?
-    //   - How do you leave FAULT? (still open)
+    // TODO: questions still to settle:
+    //   - Global FAULT rules (ODRIVE_FAULT / T1_LIMIT), checked before HOST_DISCONNECTED
+    //   - How do you leave FAULT?
     //   - Should T1_LIMIT fault when the motor isn't armed?
-    //   - BOOT + HOST_CONNECTED: the ack is this rule's effect.
-    //   - IDLE -> SWING_UP is automatic on PEND_SETTLED: after a FELL or a
-    //     SWINGUP_TIMEOUT, that means an automatic retry once it settles. Intended?
     std::optional<State> next;
 
     // Global changes
@@ -207,15 +198,12 @@ void FurataStateMachine::_transitionTo(std::optional<State> next) {
 }
 
 void FurataStateMachine::_entry(State s) {
-    // TODO: once, on arrival. Record the entry time for _timeInStateMs().
+    // Once, on arrival. Records the entry time for _timeInStateMs().
     //
-    // Per state, see the table in the header. Things to watch:
-    //   - stop_motor_single() / start_motor_single() BLOCK ~150 ms and call
-    //     clearErrors(). stop_motor_single() loops forever if the ODrive is dead.
-    //     Which entries can't risk that? (FAULT; BOOT if it can follow a dropped link)
-    //   - SWING_UP: the filter "missed" the blocking time. How do you recover?
-    //     And when should the swing-up timer start?
-    //   - BOOT can now be entered from an armed state, so its entry must disarm.
+    // Per state, see the table in the header.
+    // TODO: stop_motor_single() / start_motor_single() BLOCK ~150 ms and call
+    //   clearErrors(). stop_motor_single() loops forever if the ODrive is dead.
+    //   FAULT can't risk that, nor BOOT if it follows a dropped link.
 
     switch (s) {
         case State::BOOT:
@@ -292,7 +280,7 @@ void FurataStateMachine::_actuate(float tau) {
 
 void FurataStateMachine::_sendTelemetry() {
     // Fill a FurataTelemetry from the SM's members and send it with
-    // sendTelemetry_furata(). Which state must NOT send (see BOOT in the header)?
+    // sendTelemetry_furata(). Never sent in BOOT (see BOOT in the header).
 
     FurataTelemetry ft;
     ft.state = static_cast<uint8_t>(_state);
@@ -344,16 +332,6 @@ void FurataStateMachine::_readSerialCommands() {
         }
     }
 }
-    // TODO: NON-BLOCKING: only read what's already available, never wait.
-    // (Don't use check_for_shutdown_msg(): it stops the motor behind the SM's back.)
-    //
-    // Two kinds of input share the stream:
-    //   - the raw handshake byte 0x01 (no newline): ack it, post HOST_CONNECTED.
-    //     Handle it before it can end up in the line buffer.
-    //   - text lines ending in '\n': the logger sends "stop" on shutdown
-    //     -> HOST_DISCONNECTED. Accumulate in _rxBuf / _rxLen across ticks,
-    //     since a line can arrive split over several calls.
-    // What should happen if a line is longer than RX_BUF_LEN?
 
 /* ===================================================================== */
 /*  HELPERS                                                              */
@@ -383,11 +361,9 @@ void FurataStateMachine::_seedFilterFromMeasurements() {
 }
 
 bool FurataStateMachine::_motorArmed(State s) const {
-    // return true for states that command torque (SWING_UP, BALANCE).
+    // True for states that command torque (SWING_UP, BALANCE, RESET).
     // Note motor will ignore cmds when not in closed loop control.
     // Intent is mostly to ensure _tauSent reflects this.
-
-    // Commandable states are {SWING_UP, BALANCE}
     return (s == State::SWING_UP) || (s == State::BALANCE) || (s == State::RESET);
 }
 

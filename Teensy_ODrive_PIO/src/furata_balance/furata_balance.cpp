@@ -72,7 +72,6 @@ const float P0[FurataKFBase::NX][FurataKFBase::NX] = {
 // Per FurataAnalyzer, Overall accel RMSE: motor 7.746, pendulum 9.282 (rad/s^2)
 // velocity	Δv = σₐ·dt	(σₐ·dt)² ≈ 1e-6 · σₐ²
 // position	Δx = ½σₐ·dt²	(½σₐ·dt²)² ≈ 2.5e-13 · σₐ²
-// TODO: Tune further
 const float sa1 = Arm1Config::sigma_a1, sa2 = Arm2Config::sigma_a2;
 const float Q[FurataKFBase::NX][FurataKFBase::NX]{
     {(1e-9), 0.0, 0.0, 0.0}, // Floor to 1e-9, since otherwise too small
@@ -85,7 +84,7 @@ const float Q[FurataKFBase::NX][FurataKFBase::NX]{
 // t2 (2400 counts/rev): (2π/2400)²/12 ≈ 5.7e-7
 // t1: (1024 counts/rev):(2π/1024)²/12 ≈ 3e-6.
 // Because it's pre-filtered, the real noise is probably lower.
-// Start at 1e-6 to 3e-6. TODO: Tune further.
+// Start at 1e-6 to 3e-6.
 const float R[FurataKFBase::NZ][FurataKFBase::NZ] = {{2e-6f, 0}, {0, 5.7e-7f}};
 
 FurataUKF kf(makeParams(), SMConfig::DT_S, X0, P0, Q, R);  // alpha/beta/kappa: defaults

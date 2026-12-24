@@ -1,5 +1,9 @@
 # ros2_odrive_personal
 
+> **Last Commits Tested on Hardware**
+> - **master:** `2c50b8e796fe5e0fdb8a8cffa1134c048e363712` (`origin/swing_up_initial`, `swing_up_initial`)
+> - **With `BALANCE_TIMEOUT`:** `48d9985229cab8a609dbe24aa49a378c4c3b68e7`
+
 ## TODO
 - DEAL WITH THE MF LAG IN YOUR DECOGGED LOGGING! I added a fix but you should confirm it worked in your newest logs
 - Build your GitHub website/blog post!
@@ -119,6 +123,13 @@ These all run Sys ID experiments; the torque/position profile is in the name (`l
 - `sim/FurataPendulum.py` = Python Furata pendulum dynamics sim (with LQR hook)
 - `host_tests/test_templates.cpp` = runs on your computer (not the Teensy) to check the `FurataKFBase` matrix template helpers
 - `config/m8325s_furata/` = fitted params as JSON (arm1/arm2 fits, cogging map, friction, LQR gains) plus residual models/plots
+  - The analyzers write each JSON together with a matching C++ header in `Teensy_ODrive_PIO/lib/config/m8325s_furata/`
+  - Fit pipeline: `MotorAnalyzer` (arm alone: `J1zz_hat`, `b1`, `fs1`) → `PendulumAnalyzer` (pendulum drop tests: `J2zz_hat`, `b2`, and optionally `fs2`) → `FurataAnalyzer` (full system: refits `J1zz_hat`, fits `J2yy_hat`, computes `sigma_a1` / `sigma_a2`)
+  - The difference is in the PENDULUM model (`PendulumAnalyzer`): the arm1 fit is identical, and `MotorAnalyzer` writes it to both `arm1` and `arm1_fs2`
+  - **non-`_fs` (`arm1`, `arm2`)** = pendulum fit with viscous damping only (`b2`). This set has been through the full `FurataAnalyzer` step (`withFs=False`). `Arm1Config` / `Arm2Config` in C++
+  - **`_fs2` (`arm1_fs2`, `arm2_fs2`)** = pendulum fit with viscous damping + Coulomb friction `fs2*tanh(fs2_k*t2d)`, which gives different `J2zz_hat` and `b2`. This set has NOT been through `FurataAnalyzer` (that would be `withFs=True`): no `J2yy_hat`, no `sigma_a`s, and `J1zz_hat` is still the arm-only `MotorAnalyzer` value. `Arm1Fs2Config` / `Arm2Fs2Config` in C++
+  - **`_fs` (`arm1_fs`, `arm2_fs`)** = OLD name for `_fs2`, renamed in `faa6870`. Stale leftovers: nothing reads them, and they have no C++ headers
+  - **Currently used:** the non-`_fs` ones. `furata_balance`, `test_ukf` and the state machine include `arm1.hpp` / `arm2.hpp` ("No fs2 for now, to match LQR"), and friction comp takes `fs1` from `Arm1Config`. The `_fs2` headers exist, but nothing includes them
 - `buildsource.sh` = `colcon build` + source in `~/ws_ros2_odrive`
 
 ---
