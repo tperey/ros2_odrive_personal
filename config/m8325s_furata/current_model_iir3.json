@@ -1,0 +1,71 @@
+{
+  "name": "iir3",
+  "type": "LinearModel",
+  "equation": "iq_act = scipy.signal.lfilter(b, a, iq_set) + offset",
+  "units": "A",
+  "dt": 0.001,
+  "b": [
+    0.20184853351375895,
+    -0.27402218492448277,
+    0.0008834024347774067,
+    0.07633812953450936
+  ],
+  "a": [
+    1.0,
+    -2.418649362506377,
+    1.9266305209847505,
+    -0.5027083180918503
+  ],
+  "offset": 0.0003382511042585505,
+  "train_rmse": {
+    "all": 0.28265796354631956,
+    "after_step": 1.3641862220361975,
+    "elsewhere": 0.27156323775634983,
+    "SWING_UP": 0.3702578779607124,
+    "SWING_UP_step": 1.767852554217385,
+    "BALANCE": 0.2613751483294598,
+    "BALANCE_step": 0.8477761127820455,
+    "RESET": 0.2905182904619922
+  },
+  "validation_rmse": {
+    "all": 0.285587659860494,
+    "after_step": 1.357459060335537,
+    "elsewhere": 0.27394146450010404,
+    "SWING_UP": 0.371201782614987,
+    "SWING_UP_step": 1.7782752639902042,
+    "BALANCE": 0.26494383493823115,
+    "BALANCE_step": 0.9145151246310396,
+    "RESET": 0.2861005653972367
+  },
+  "validation_rmse_act_equals_set": {
+    "all": 0.3508272249203007,
+    "after_step": 1.0625274437235805,
+    "elsewhere": 0.3454820707490798,
+    "SWING_UP": 0.40131262081542524,
+    "SWING_UP_step": 0.6635659320618844,
+    "BALANCE": 0.3402636444000746,
+    "BALANCE_step": 1.3877037002715689,
+    "RESET": 0.32349719548849865
+  },
+  "logs": [
+    "full_control_002/logs_20261220_175624",
+    "full_control_003/logs_20261220_180239",
+    "full_control_003/logs_20261220_180851",
+    "full_control_003/logs_20261220_181917",
+    "full_control_003/logs_20261220_183628",
+    "full_control_003/logs_20261220_184201",
+    "full_control_004/logs_20261220_185513",
+    "full_control_004/logs_20261220_190522"
+  ],
+  "val_fraction": 0.2,
+  "seed": 0,
+  "error_all_data": {
+    "mean": 0.00026330779962739154,
+    "std": 0.33654062280623886,
+    "n_samples": 4637089,
+    "logs": [
+      "full_control",
+      "generated"
+    ]
+  }
+}

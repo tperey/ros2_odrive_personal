@@ -1,0 +1,67 @@
+{
+  "name": "physics",
+  "type": "PhysicsModel",
+  "equation": "dz/dt = e; di/dt = kp*e + ki*z - r*i - ke*w - vd*tanh(i/i0); e = iq_set - i; iq_act = i + offset. w in rad/s, from the previous sample",
+  "units": "A",
+  "dt": 0.001,
+  "kp": 394.032449507931,
+  "ki": 62183.42703304333,
+  "r": 369.9417494987947,
+  "ke": 42.22662957072942,
+  "vd": 0.0,
+  "i0": 1.0,
+  "arrival": 0.4824373413541281,
+  "offset": 0.003718433484493852,
+  "substeps": 8,
+  "train_rmse": {
+    "all": 0.28006064198268266,
+    "after_step": 1.2404215056462498,
+    "elsewhere": 0.2709111765810541,
+    "SWING_UP": 0.3672898014016778,
+    "SWING_UP_step": 1.5500110679902395,
+    "BALANCE": 0.2588124621001038,
+    "BALANCE_step": 0.881855797497752,
+    "RESET": 0.28952368717001875
+  },
+  "validation_rmse": {
+    "all": 0.28294854072592496,
+    "after_step": 1.2388190586481744,
+    "elsewhere": 0.2732721265243392,
+    "SWING_UP": 0.3679651661823392,
+    "SWING_UP_step": 1.5563529395211604,
+    "BALANCE": 0.26240127365844906,
+    "BALANCE_step": 0.9558880568033505,
+    "RESET": 0.28526489388758036
+  },
+  "validation_rmse_act_equals_set": {
+    "all": 0.3508272249203007,
+    "after_step": 1.0625274437235805,
+    "elsewhere": 0.3454820707490798,
+    "SWING_UP": 0.40131262081542524,
+    "SWING_UP_step": 0.6635659320618844,
+    "BALANCE": 0.3402636444000746,
+    "BALANCE_step": 1.3877037002715689,
+    "RESET": 0.32349719548849865
+  },
+  "logs": [
+    "full_control_002/logs_20261220_175624",
+    "full_control_003/logs_20261220_180239",
+    "full_control_003/logs_20261220_180851",
+    "full_control_003/logs_20261220_181917",
+    "full_control_003/logs_20261220_183628",
+    "full_control_003/logs_20261220_184201",
+    "full_control_004/logs_20261220_185513",
+    "full_control_004/logs_20261220_190522"
+  ],
+  "val_fraction": 0.2,
+  "seed": 0,
+  "error_all_data": {
+    "mean": 0.0029139313295329216,
+    "std": 0.33153845886804234,
+    "n_samples": 4637089,
+    "logs": [
+      "full_control",
+      "generated"
+    ]
+  }
+}

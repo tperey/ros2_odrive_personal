@@ -1,0 +1,67 @@
+{
+  "name": "physics_deadtime",
+  "type": "PhysicsModel",
+  "equation": "dz/dt = e; di/dt = kp*e + ki*z - r*i - ke*w - vd*tanh(i/i0); e = iq_set - i; iq_act = i + offset. w in rad/s, from the previous sample",
+  "units": "A",
+  "dt": 0.001,
+  "kp": 1523.6489062827322,
+  "ki": 781147.2898623958,
+  "r": 143.79050952047726,
+  "ke": 137.5992412592279,
+  "vd": 7707.745298711607,
+  "i0": 0.5994801971176269,
+  "arrival": 0.17402705088795925,
+  "offset": -0.0002157539756998768,
+  "substeps": 8,
+  "train_rmse": {
+    "all": 0.24993984781791298,
+    "after_step": 0.46348401125338673,
+    "elsewhere": 0.24888547021193697,
+    "SWING_UP": 0.30228992648095127,
+    "SWING_UP_step": 0.5546965413680047,
+    "BALANCE": 0.23778038470566795,
+    "BALANCE_step": 0.3656988104483811,
+    "RESET": 0.2620281152702682
+  },
+  "validation_rmse": {
+    "all": 0.2517389374964939,
+    "after_step": 0.4644801888212003,
+    "elsewhere": 0.2506166592348508,
+    "SWING_UP": 0.3021639144825745,
+    "SWING_UP_step": 0.5373621467287216,
+    "BALANCE": 0.240124696245829,
+    "BALANCE_step": 0.41669842023969494,
+    "RESET": 0.2585969281923767
+  },
+  "validation_rmse_act_equals_set": {
+    "all": 0.3508272249203007,
+    "after_step": 1.0625274437235805,
+    "elsewhere": 0.3454820707490798,
+    "SWING_UP": 0.40131262081542524,
+    "SWING_UP_step": 0.6635659320618844,
+    "BALANCE": 0.3402636444000746,
+    "BALANCE_step": 1.3877037002715689,
+    "RESET": 0.32349719548849865
+  },
+  "logs": [
+    "full_control_002/logs_20261220_175624",
+    "full_control_003/logs_20261220_180239",
+    "full_control_003/logs_20261220_180851",
+    "full_control_003/logs_20261220_181917",
+    "full_control_003/logs_20261220_183628",
+    "full_control_003/logs_20261220_184201",
+    "full_control_004/logs_20261220_185513",
+    "full_control_004/logs_20261220_190522"
+  ],
+  "val_fraction": 0.2,
+  "seed": 0,
+  "error_all_data": {
+    "mean": -0.00024200505784151573,
+    "std": 0.2937602511738994,
+    "n_samples": 4637089,
+    "logs": [
+      "full_control",
+      "generated"
+    ]
+  }
+}
