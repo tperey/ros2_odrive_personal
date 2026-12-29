@@ -358,6 +358,7 @@ void FurataStateMachine::_seedFilterFromMeasurements() {
 
     _kf.reset(x0, P0);
     _kf.getState(_x);  // Seed internal state estimate
+    memcpy(_x0, _x, sizeof(_x));  // Store initial estimate
 }
 
 bool FurataStateMachine::_motorArmed(State s) const {
@@ -397,6 +398,10 @@ float FurataStateMachine::_swingUpTorque(const float x[NX]) const {
     // Use Åström–Furuta energy pumping
     float energy = 0.5f*Arm2Config::J2zz_hat*(x[3]*x[3]) + Arm2Config::m2*9.81f*Arm2Config::l2*(cosf(x[1]) - 1);
     float law = -SMConfig::SWINGUP_GAIN * (energy - SMConfig::SWINGUP_ENERGY_OFFSET) * x[3] * cosf(x[1]);
+
+    if (SMConfig::SWING_CONTROLLER == SMConfig::SwingType::CENTER_PD) {
+        law -= SMConfig::s_kp*(x[0] - _x0[0]) + SMConfig::s_kd*_x[2];
+    }
 
     return law;
 }

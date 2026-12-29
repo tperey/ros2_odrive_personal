@@ -45,7 +45,16 @@ constexpr float SWINGUP_GAIN          = 10.0f;  // TODO energy-pumping gain (0 =
 constexpr float SWINGUP_ENERGY_OFFSET = 0.1f*2.0f*Arm2Config::m2*9.81f*Arm2Config::l2;  // [J]
 
 // ---- SWING_UP -> BALANCE (catch) ----
+enum class SwingType : uint8_t {
+    ENERGY_STD = 0,
+    CENTER_PD = 1,
+};
+constexpr float s_kp = 0.8;  // Proportional gain for a push to catch near center
+constexpr float s_kd = 0.03;  // Derivative gain
+
+constexpr SwingType SWING_CONTROLLER = SwingType::ENERGY_STD;  // Change to implement other swing up controllers
 constexpr bool CENTER_AT_CATCH = false;    // Flag for whether to balance pendulum about start-up, or, catch point. Currently unused
+
 constexpr float CATCH_ANGLE    = 0.50f;    // [rad]   |dt2| below this ...
 constexpr float CATCH_RATE     = 3.0f;     // [rad/s] ... AND |t2d| below this
 
