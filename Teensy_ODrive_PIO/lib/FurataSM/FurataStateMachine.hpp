@@ -193,7 +193,7 @@ private:
     float    _t1Meas  = 0.0f;  // [rad] from ODrive
     float    _t2Meas  = 0.0f;  // [rad] RAW pendulum angle, from encoder
     float    _x[NX]   = {};    // x_hat = [t1, dt2, t1d, t2d]
-    float    _x0[NX]  = {};    // Iniital state when resetting UKF
+    float    _x0[NX]  = {};    // Initial state when resetting UKF
     float    _tauCmd  = 0.0f;  // what _during asked for
     float    _tauSent = 0.0f;  // after saturation / arming gate
     float    _tauPrev = 0.0f;  // fed to kf.step() next tick

@@ -399,7 +399,10 @@ float FurataStateMachine::_swingUpTorque(const float x[NX]) const {
     float energy = 0.5f*Arm2Config::J2zz_hat*(x[3]*x[3]) + Arm2Config::m2*9.81f*Arm2Config::l2*(cosf(x[1]) - 1);
     float law = -SMConfig::SWINGUP_GAIN * (energy - SMConfig::SWINGUP_ENERGY_OFFSET) * x[3] * cosf(x[1]);
 
+    // Optional center targeting
     if (SMConfig::SWING_CONTROLLER == SMConfig::SwingType::CENTER_PD) {
+        // Note that target is the motor position at SWING_UP entry, not overall initial motor position
+        // Found this led to better results, even for LQR to track overall initial motor position after
         law -= SMConfig::s_kp*(x[0] - _x0[0]) + SMConfig::s_kd*_x[2];
     }
 
