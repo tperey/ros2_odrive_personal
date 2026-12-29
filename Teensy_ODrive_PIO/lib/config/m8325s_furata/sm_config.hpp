@@ -40,7 +40,7 @@ constexpr uint32_t SWINGUP_KICK_TIME  = 5;      // [ms]
 constexpr float SWINGUP_KICK_TORQUE   = 0.1;    // [N-m]
 constexpr float SWINGUP_GAIN          = 10.0f;  // TODO energy-pumping gain (0 = hand catch)
 
-// TODO: try energy offset to improve swingup. Paper suggests 10-20% "energy excess", likely of 2*mgl2
+// Energy offset to improve swingup. Paper suggests 10-20% "energy excess", likely of 2*mgl2
 // Law then is -SWINGUP_GAIN * (energy - SWINGUP_ENERGY_OFFSET) * x[3] * cosf(x[1])
 constexpr float SWINGUP_ENERGY_OFFSET = 0.1f*2.0f*Arm2Config::m2*9.81f*Arm2Config::l2;  // [J]
 
@@ -49,10 +49,10 @@ enum class SwingType : uint8_t {
     ENERGY_STD = 0,
     CENTER_PD = 1,
 };
-constexpr float s_kp = 0.8;  // Proportional gain for a push to catch near center
+constexpr float s_kp = 0.6;  // Proportional gain for a push to catch near center
 constexpr float s_kd = 0.03;  // Derivative gain
 
-constexpr SwingType SWING_CONTROLLER = SwingType::ENERGY_STD;  // Change to implement other swing up controllers
+constexpr SwingType SWING_CONTROLLER = SwingType::CENTER_PD;  // Change to implement other swing up controllers
 constexpr bool CENTER_AT_CATCH = false;    // Flag for whether to balance pendulum about start-up, or, catch point. Currently unused
 
 constexpr float CATCH_ANGLE    = 0.50f;    // [rad]   |dt2| below this ...

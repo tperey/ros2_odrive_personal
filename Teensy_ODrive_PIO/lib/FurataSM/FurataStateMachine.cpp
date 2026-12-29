@@ -385,7 +385,7 @@ float FurataStateMachine::_lqrTorque(const float x[NX]) const {
     float law = 0.0;
     for (int i = 0; i < NX; i++) {
         float xi = x[i];
-        if (i==0) {
+        if (i==0 && SMConfig::CENTER_AT_CATCH) {
             xi = x[i] - _t1_center;
         }
         law -= xi*LQRConfig::K[i];
