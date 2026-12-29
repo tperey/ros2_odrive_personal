@@ -28,7 +28,7 @@ constexpr float ENC_SIGN      = 1.0f;   // Verified that +t2 direction matches t
 constexpr float ANTICOG_PCT = 1.0f;     // same as your SID mains
 
 // ---- Actuation ----
-constexpr float TAU_MAX = 0.75f;         // TODO [N-m] hard torque clamp applied every tick
+constexpr float TAU_MAX = 1.0f;         // [N-m] hard torque clamp applied every tick.
 
 // ---- PEND_SETTLED guards for starting SWING_UP ----
 constexpr float START_MAX_T2  = 0.20f;  // [rad]   |t2|  (raw, from hanging)
@@ -45,8 +45,9 @@ constexpr float SWINGUP_GAIN          = 10.0f;  // TODO energy-pumping gain (0 =
 constexpr float SWINGUP_ENERGY_OFFSET = 0.1f*2.0f*Arm2Config::m2*9.81f*Arm2Config::l2;  // [J]
 
 // ---- SWING_UP -> BALANCE (catch) ----
-constexpr float CATCH_ANGLE = 0.50f;    // [rad]   |dt2| below this ...
-constexpr float CATCH_RATE  = 3.0f;     // [rad/s] ... AND |t2d| below this
+constexpr bool CENTER_AT_CATCH = false;    // Flag for whether to balance pendulum about start-up, or, catch point. Currently unused
+constexpr float CATCH_ANGLE    = 0.50f;    // [rad]   |dt2| below this ...
+constexpr float CATCH_RATE     = 3.0f;     // [rad/s] ... AND |t2d| below this
 
 // ---- BALANCE -> IDLE (fell) ----
 constexpr float FALL_ANGLE = 0.60f;     // [rad] |dt2| above this
