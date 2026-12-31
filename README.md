@@ -1,16 +1,12 @@
-# ros2_odrive_personal
+  # ros2_odrive_personal
 
 > **Last Commits Tested on Hardware**
 > - **master:** `2c50b8e796fe5e0fdb8a8cffa1134c048e363712` (`origin/swing_up_initial`, `swing_up_initial`)
 > - **With `BALANCE_TIMEOUT`:** `48d9985229cab8a609dbe24aa49a378c4c3b68e7`
 
 ## TODO
-- DEAL WITH THE MF LAG IN YOUR DECOGGED LOGGING! I added a fix but you should confirm it worked in your newest logs
 - Build your GitHub website/blog post!
-- SWING_UP Control: learn what the equation is actually doing it, and tune/adjust it for better performance
-  - Try u = -k (E - Eref) sign(v cos(theta))
-  - Try adding a POSITIVE offset to Eref. Controller than tries to reach top with some KE, so offsets friction losses / swings up more aggressively. Astrom recommends 10-20% of starting PE error.
-  - You could try injecting energy offsets to directly account for friction (i.e. )
+- SWING_UP Control:
   - Astrom paper assumes you directly control acceleration of the pendulum pivot point, which isn't perfectly true, since you control motor torque, which only controls pendulum accleration via coupling per the dynamcis. Use Cortez paper to map u from Astrom (the pivot acceleration desired) to motor torque.
 - Explore WHY `furata_balance` is so much better:
   - Change the GAINS (implies it was your Sys ID)
@@ -20,6 +16,10 @@
   - Analysis of initial results show a ~12 Hz oscillation in command. Explore why...
     - Collect data on disturbance rejection (balanced, and I hit it). Look for oscillations, to check for a MECHANICAL mode
     - Otherwise, look into CURRENT CONTROLLER LAG
+  - Superimpose a disturbance sine excitation into the controller, and get a BODE PLOT near upright
+    - Consider using it to quantify how good your model is?
+  - Do a better sine-sweep experiment to get a bode plot near bottom, as well, if desired
+  - QUANTIFY the biggest disturbance the system can reject
 
 ### Lower priority
 - Close-out TODO's in Furata State Machine, and/or clean-up code and comments
