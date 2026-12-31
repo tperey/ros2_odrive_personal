@@ -25,6 +25,9 @@ Log dict keys (logger_teensy_node.py, full Furata protocol):
   tau_set  = ODrive torque setpoint
   tau_act  = ODrive measured torque
   pend_pos = estimated pendulum angle, wrapped, 0 = upright
+
+Logs and all internal math are in radians. Plots, titles and the disturbance printout
+show angles in degrees (deg, deg/s) by default; pass --rad (or deg=False) for radians.
 """
 
 import argparse
@@ -62,6 +65,19 @@ FULL_SEQ = [State.SWING_UP, State.BALANCE, State.RESET, State.IDLE]
 SWING_BAL_SEQ = [State.SWING_UP, State.BALANCE]
 
 RUN_KINDS = ("full", "swing_bal")
+# --kind choices: parsed run kinds, plus "log" = each whole log file as one run
+KIND_CHOICES = RUN_KINDS + ("log",)
+
+# Disturbance detection (BALANCE only, logs whose name contains "dist").
+# Balanced noise floor measured ~0.026 rad / ~0.7 rad/s, so the quiet band is ~2x that.
+DIST_TRIG_ANGLE = 0.05     # [rad]   |t2| above this, OR ...
+DIST_TRIG_VEL = 2.0        # [rad/s] ... |t2d| above this, leaves the quiet band
+DIST_QUIET_S = 0.3         # [s] must have been inside the quiet band this long before
+DIST_MIN_SPIKE_VEL = 2.5   # [rad/s] and |t2d| must exceed this within ...
+DIST_SPIKE_WINDOW_S = 0.15 # [s] ... this long after leaving the band (a hit, not slow drift)
+DIST_SETTLE_ANGLE = 0.05   # [rad]   recovered when |t2| below this AND ...
+DIST_SETTLE_VEL = 1.0      # [rad/s] ... |t2d| below this ...
+DIST_SETTLE_HOLD_S = 0.2   # [s] ... continuously for this long
 
 # Repo root is 4 levels up from sys_id/
 CONFIG_DIR = (Path(__file__).resolve().parents[4]
@@ -128,12 +144,20 @@ class Run:
     # (state, start_idx, end_idx) blocks, indices relative to the log
     segments: list = field(default_factory=list)
     run_id: int = -1  # index within its kind, across all logs
+    # Disturbance runs only ("dist"): run spans the BALANCE block it happened in
+    i_event: int = -1   # first sample outside the quiet band
+    i_catch: int = -1   # start of that BALANCE block (catch), for LQR t1 centering
+    info: dict = field(default_factory=dict)  # recovery stats, see parse_disturbances
 
 
 class FurataPostprocessor:
 
     def __init__(self, log_dirs, lqr_hpp=DEFAULT_LQR_HPP, arm2_hpp=DEFAULT_ARM2_HPP,
-                 sm_hpp=DEFAULT_SM_HPP):
+                 sm_hpp=DEFAULT_SM_HPP, deg=True):
+        # Display units only: data stays in rad; plots/prints scale by self.ang_scale
+        self.deg = deg
+        self.ang_scale = 180.0 / np.pi if deg else 1.0
+        self.ang_unit = "deg" if deg else "rad"
         if isinstance(log_dirs, (str, Path)):
             log_dirs = [log_dirs]
         self.log_dirs = [Path(d) for d in log_dirs]
@@ -152,13 +176,16 @@ class FurataPostprocessor:
         self.e_offset = load_hpp_expr(sm_hpp, "SWINGUP_ENERGY_OFFSET", arm2)
         self.swing_pd = load_hpp_token(sm_hpp, "SWING_CONTROLLER").endswith("CENTER_PD")
         self.s_kp, self.s_kd = sm["s_kp"], sm["s_kd"]
-        # LQR: subtract t1 at the catch only if CENTER_AT_CATCH, else regulate t1 to 0
+        # LQR: subtract t1 at the catch only if CENTER_AT_CATCH, else regulate t1 to 0.
+        # Informational only: the analysis detects this per BALANCE block (lqr_centered),
+        # since older logs were recorded with a different setting.
         self.center_at_catch = load_hpp_token(sm_hpp, "CENTER_AT_CATCH") == "true"
         print(f"Swing-up: J2zz_hat={self.J2zz}, m2={self.m2}, l2={self.l2}, "
               f"SWINGUP_GAIN={self.swingup_gain}, TAU_MAX={self.tau_max}, "
               f"E_offset={self.e_offset:.5f} J, CENTER_PD={self.swing_pd} "
               f"(kp={self.s_kp}, kd={self.s_kd}), CENTER_AT_CATCH={self.center_at_catch}")
 
+        self._center_cache = {}  # (log_name, i_catch) -> LQR centered at catch?
         self.logs = {}  # log_name -> dict of np arrays
         self.runs = {kind: [] for kind in RUN_KINDS}
 
@@ -242,6 +269,87 @@ class FurataPostprocessor:
                 r.run_id = i
             print(f"Parsed {len(runs)} '{kind}' runs ({skipped[kind]} skipped)")
 
+        self.runs["log"] = self.whole_log_runs()
+        self.parse_disturbances()
+
+    def whole_log_runs(self):
+        """Each whole log file (every state, start to end) as one Run of kind 'log'.
+        Needs no transitions, so it covers logs that start mid-SWING_UP or end
+        without a RESET."""
+        return [Run(name, "log", 0, len(log["t"]), self._state_blocks(log["sm_state"]), i)
+                for i, (name, log) in enumerate(self.logs.items())]
+
+    def parse_disturbances(self, name_filter="dist"):
+        """
+        Disturbance recoveries inside BALANCE, for logs whose name contains name_filter.
+        An event starts at the first sample that leaves the quiet band
+        (|t2| > DIST_TRIG_ANGLE or |t2d| > DIST_TRIG_VEL) after at least DIST_QUIET_S
+        inside it, so the catch transient and rebounds within a recovery don't count,
+        and only if |t2d| then spikes past DIST_MIN_SPIKE_VEL within DIST_SPIKE_WINDOW_S
+        (an impulsive hit, not slow drift out of the band).
+        Each event is stored as a Run (kind "dist") in self.runs["dist"], with info:
+          i_limit     next event's start, or the end of the BALANCE block
+          peak_angle  max |t2| from the event to i_limit [rad]
+          peak_vel    max |t2d| from the event to i_limit [rad/s]
+          settle_s    time from the event until |t2| < DIST_SETTLE_ANGLE and
+                      |t2d| < DIST_SETTLE_VEL hold for DIST_SETTLE_HOLD_S (None if never)
+          fell        BALANCE ended (FELL -> IDLE) without settling after this event
+        """
+        runs = []
+        for log_name, log in self.logs.items():
+            if name_filter not in log_name:
+                continue
+            t, p, v, sm = log["t"], log["pend_pos"], log["pend_vel"], log["sm_state"]
+            for state, a, b in self._state_blocks(sm):
+                if state != State.BALANCE:
+                    continue
+                out = np.flatnonzero((np.abs(p[a:b]) > DIST_TRIG_ANGLE)
+                                     | (np.abs(v[a:b]) > DIST_TRIG_VEL)) + a
+                events = []
+                for k, i in enumerate(out):
+                    if k > 0 and out[k - 1] == i - 1:
+                        continue  # not the first sample of an excursion
+                    quiet_start = out[k - 1] + 1 if k > 0 else a
+                    if t[i] - t[quiet_start] < DIST_QUIET_S:
+                        continue
+                    j_end = int(np.searchsorted(t, t[i] + DIST_SPIKE_WINDOW_S, side="right"))
+                    if np.abs(v[i:min(j_end, b)]).max() >= DIST_MIN_SPIKE_VEL:
+                        events.append(int(i))
+                ended_by_fall = b < len(sm) and sm[b] == State.IDLE
+                for j, e in enumerate(events):
+                    lim = events[j + 1] if j + 1 < len(events) else b
+                    ok = (np.abs(p[e:lim]) < DIST_SETTLE_ANGLE) & (np.abs(v[e:lim]) < DIST_SETTLE_VEL)
+                    settle_s = None
+                    # first index where `ok` holds continuously for DIST_SETTLE_HOLD_S
+                    starts = np.flatnonzero(ok & ~np.r_[False, ok[:-1]])
+                    ends = np.flatnonzero(ok & ~np.r_[ok[1:], False])
+                    for s0, s1 in zip(starts, ends):
+                        if t[e + s1] - t[e + s0] >= DIST_SETTLE_HOLD_S:
+                            settle_s = float(t[e + s0] - t[e])
+                            break
+                    info = dict(i_limit=int(lim),
+                                peak_angle=float(np.abs(p[e:lim]).max()),
+                                peak_vel=float(np.abs(v[e:lim]).max()),
+                                settle_s=settle_s,
+                                fell=bool(ended_by_fall and j == len(events) - 1
+                                          and settle_s is None))
+                    runs.append(Run(log_name, "dist", a, b, [(int(state), a, b)],
+                                    i_event=e, i_catch=a, info=info))
+        for i, r in enumerate(runs):
+            r.run_id = i
+        self.runs["dist"] = runs
+        if runs:
+            print(f"Parsed {len(runs)} 'dist' disturbance recoveries:")
+            for r in runs:
+                inf = r.info
+                rec = "FELL" if inf["fell"] else (
+                    f"settled {inf['settle_s']:.3f} s" if inf["settle_s"] is not None
+                    else "not settled before next event")
+                a, u = self.ang_scale, self.ang_unit
+                print(f"  #{r.run_id:2d} t={self.logs[r.log_name]['t'][r.i_event]:7.2f} s  "
+                      f"peak |t2| {a * inf['peak_angle']:.3g} {u}, "
+                      f"|t2d| {a * inf['peak_vel']:.3g} {u}/s, {rec}")
+
     def get_run_data(self, run):
         """Slice every log array to the run. Adds 't_run' (s, zero at run start)."""
         log = self.logs[run.log_name]
@@ -298,8 +406,7 @@ class FurataPostprocessor:
             ax.axvspan(log_t[s] - t0, log_t[e - 1] - t0,
                        color=STATE_COLORS.get(State(state), "white"), alpha=0.12, lw=0)
 
-    @staticmethod
-    def _plot_pend_angle(ax, t, pend_pos, unwrap=False, anchor=None):
+    def _plot_pend_angle(self, ax, t, pend_pos, unwrap=False, anchor=None):
         """
         Pendulum angle with reference lines. unwrap=False: wrapped pend_pos with the
         upright line at 0. unwrap=True: np.unwrap (continuous from where the window
@@ -308,47 +415,50 @@ class FurataPostprocessor:
         anchor (index into pend_pos, with unwrap=True): shift the unwrapped trace by
         whole turns so it is nearest 0 at that sample (e.g. the catch); then only the
         upright line at 0 and the hanging lines within the data range are drawn.
+        Computed in rad, drawn in display units (self.ang_scale).
         """
+        a = self.ang_scale
+        up_k, down_k = ("360k", "180+360k") if self.deg else ("2πk", "π+2πk")
         if not unwrap:
-            ax.plot(t, pend_pos, color="tab:blue", lw=1, label="pend_pos (est)")
+            ax.plot(t, a * pend_pos, color="tab:blue", lw=1, label="pend_pos (est)")
             ax.axhline(0.0, color="k", ls="--", lw=1, label="upright target (0)")
             return
         y = np.unwrap(pend_pos)
         if anchor is not None:
             y = y - 2 * np.pi * np.round(y[anchor] / (2 * np.pi))
-            ax.plot(t, y, color="tab:blue", lw=1, label="pend_pos (unwrapped)")
+            ax.plot(t, a * y, color="tab:blue", lw=1, label="pend_pos (unwrapped)")
             ax.axhline(0.0, color="k", ls="--", lw=1, label="upright target (0)")
             lo, hi = y.min(), y.max()
-            lbl = "hanging (π+2πk)"
+            lbl = f"hanging ({down_k})"
             for k in range(int(np.floor(lo / (2 * np.pi))) - 1, int(np.ceil(hi / (2 * np.pi))) + 1):
                 down = np.pi + 2 * np.pi * k
                 if lo - 0.2 <= down <= hi + 0.2:
-                    ax.axhline(down, color="gray", ls=":", lw=1, label=lbl)
+                    ax.axhline(a * down, color="gray", ls=":", lw=1, label=lbl)
                     lbl = None
             return
-        ax.plot(t, y, color="tab:blue", lw=1, label="pend_pos (unwrapped)")
+        ax.plot(t, a * y, color="tab:blue", lw=1, label="pend_pos (unwrapped)")
         lo, hi = y.min(), y.max()
-        up_lbl, down_lbl = "upright (2πk)", "hanging (π+2πk)"
+        up_lbl, down_lbl = f"upright ({up_k})", f"hanging ({down_k})"
         for k in range(int(np.floor(lo / (2 * np.pi))) - 1, int(np.ceil(hi / (2 * np.pi))) + 2):
             up, down = 2 * np.pi * k, np.pi + 2 * np.pi * k
             if lo - np.pi <= up <= hi + np.pi:
-                ax.axhline(up, color="k", ls="--", lw=1, label=up_lbl)
+                ax.axhline(a * up, color="k", ls="--", lw=1, label=up_lbl)
                 up_lbl = None
             if lo - np.pi <= down <= hi + np.pi:
-                ax.axhline(down, color="gray", ls=":", lw=1, label=down_lbl)
+                ax.axhline(a * down, color="gray", ls=":", lw=1, label=down_lbl)
                 down_lbl = None
 
     def _plot_window(self, run, i0, i1, t_ref, title, xlabel, vline=None, show_vel=False,
-                     unwrap=False, anchor=None):
-        """Pendulum angle on top, (optionally pendulum velocity), motor torques on
-        bottom, for log samples [i0, i1).
+                     unwrap=False, anchor=None, show_motor=False):
+        """Pendulum angle on top, (optionally pendulum velocity, motor position),
+        motor torques on bottom, for log samples [i0, i1).
         Time axis is log time minus t_ref. vline: optional time (same axis) to mark."""
         log = self.logs[run.log_name]
         sl = slice(i0, i1)
         t = log["t"][sl] - t_ref
 
-        n_ax = 3 if show_vel else 2
-        fig, axes = plt.subplots(n_ax, 1, figsize=(13, 2.33 * n_ax), sharex=True)
+        n_ax = 2 + show_vel + show_motor
+        fig, axes = plt.subplots(n_ax, 1, figsize=(13, min(7, 2.33 * n_ax)), sharex=True)
         fig.suptitle(title)
 
         # Pendulum position
@@ -356,15 +466,30 @@ class FurataPostprocessor:
         self._shade_states(ax, run, t_ref, i0, i1)
         self._plot_pend_angle(ax, t, log["pend_pos"][sl], unwrap,
                               None if anchor is None else anchor - i0)
-        ax.set_ylabel("Pendulum angle (rad)")
+        ax.set_ylabel(f"Pendulum angle ({self.ang_unit})")
 
         # Pendulum velocity
         if show_vel:
             ax = axes[1]
             self._shade_states(ax, run, t_ref, i0, i1)
-            ax.plot(t, log["pend_vel"][sl], color="tab:purple", lw=1, label="pend_vel (est)")
+            ax.plot(t, self.ang_scale * log["pend_vel"][sl], color="tab:purple", lw=1,
+                    label="pend_vel (est)")
             ax.axhline(0.0, color="k", ls="--", lw=1)
-            ax.set_ylabel("Pendulum vel (rad/s)")
+            ax.set_ylabel(f"Pendulum vel ({self.ang_unit}/s)")
+
+        # Motor position
+        if show_motor:
+            ax = axes[-2]
+            self._shade_states(ax, run, t_ref, i0, i1)
+            ax.plot(t, self.ang_scale * log["pos"][sl], color="tab:blue", lw=1, label="pos (est)")
+            ax.axhline(0.0, color="k", ls="--", lw=1, label="0")
+            ax.set_ylabel(f"Motor pos ({self.ang_unit})")
+            # Fit y to SWING_UP/BALANCE, so motion after a fall doesn't squash it
+            act = np.isin(log["sm_state"][sl], (State.SWING_UP, State.BALANCE))
+            if act.any():
+                y = self.ang_scale * log["pos"][sl][act]
+                pad = 0.08 * (y.max() - y.min() or 1.0)
+                ax.set_ylim(min(y.min(), 0.0) - pad, max(y.max(), 0.0) + pad)
 
         # Motor torque
         ax = axes[-1]
@@ -394,7 +519,8 @@ class FurataPostprocessor:
         t0 = log_t[run.i0]
         title = (f"{run.kind} run #{run.run_id}  |  {run.log_name}  |  "
                  f"log t = {t0:.1f} s, duration {log_t[run.i1 - 1] - t0:.2f} s")
-        return self._plot_window(run, run.i0, run.i1, t0, title, "Time from run start (s)")
+        return self._plot_window(run, run.i0, run.i1, t0, title, "Time from run start (s)",
+                                 show_motor=True)
 
     def plot_catch(self, run, t_after=2.0, t_before=None, from_catch=False):
         win = self.catch_window(run, t_after, t_before, from_catch)
@@ -434,9 +560,32 @@ class FurataPostprocessor:
         terms[:, log["sm_state"][sl] != State.BALANCE] = np.nan
         return terms, terms.sum(axis=0)
 
+    def lqr_centered(self, run, i_catch, n_check=2000):
+        """
+        Whether the LQR in this BALANCE block subtracted t1 at the catch
+        (CENTER_AT_CATCH). Decided from the log itself: whichever choice reproduces
+        the logged cmd better over the block's first n_check samples. That way logs
+        recorded under either firmware setting are analyzed correctly. Cached.
+        """
+        key = (run.log_name, i_catch)
+        if key not in self._center_cache:
+            log = self.logs[run.log_name]
+            sm = log["sm_state"][i_catch:i_catch + n_check]
+            n = int(np.argmax(sm != State.BALANCE)) if np.any(sm != State.BALANCE) else len(sm)
+            sl = slice(i_catch, i_catch + max(n, 1))
+            x = np.vstack([log[k][sl] for k in LQR_STATE_KEYS])
+            err = []
+            for t1c in (0.0, log["pos"][i_catch]):
+                x0 = x.copy()
+                x0[0] -= t1c
+                u = np.clip(-(self.K[:, None] * x0).sum(axis=0), -self.tau_max, self.tau_max)
+                err.append(np.mean(np.abs(u - log["cmd"][sl])))
+            self._center_cache[key] = bool(err[1] < err[0])
+        return self._center_cache[key]
+
     def t1_target(self, run, i_catch):
-        """What the LQR regulates t1 to: pos at the catch, or 0."""
-        return self.logs[run.log_name]["pos"][i_catch] if self.center_at_catch else 0.0
+        """What the LQR regulates t1 to: pos at the catch (if centered), or 0."""
+        return self.logs[run.log_name]["pos"][i_catch] if self.lqr_centered(run, i_catch) else 0.0
 
     def plot_catch_terms(self, run, t_after=2.0, t_before=None, from_catch=False):
         """2x3 catch plot. Columns: pendulum (angle, vel), motor (pos, vel),
@@ -447,9 +596,25 @@ class FurataPostprocessor:
             print(f"  {run.kind} run #{run.run_id}: no SWING_UP->BALANCE, skipping")
             return None
         i0, i_catch, i1 = win
+        t_c = self.logs[run.log_name]["t"][i_catch]
+        title = (f"Catch control terms: {run.kind} run #{run.run_id}  |  {run.log_name}  |  "
+                 f"catch at log t = {t_c:.1f} s")
+        return self._plot_terms(run, i0, i1, i_catch, i_catch, title, "Time from catch (s)",
+                                unwrap=t_before is not None and not from_catch)
+
+    def _plot_terms(self, run, i0, i1, i_ref, i_catch, title, xlabel, unwrap=False,
+                    extra_vlines=(), motor_line_at_zero=False):
+        """
+        2x3 control-term layout over log samples [i0, i1), time zero at i_ref.
+        Columns: pendulum (angle, vel), motor (pos, vel), control (LQR terms, torques).
+        i_catch: start of the BALANCE block (LQR t1 target if CENTER_AT_CATCH).
+        extra_vlines: (time, color, label) markers drawn on every axis.
+        motor_line_at_zero: draw the motor-pos reference at 0 instead of the LQR t1
+        target (display only; the LQR terms still use the real target).
+        """
         log = self.logs[run.log_name]
         sl = slice(i0, i1)
-        t_c = log["t"][i_catch]
+        t_c = log["t"][i_ref]
         t = log["t"][sl] - t_c
         terms, lqr_sum = self.lqr_terms(run, i0, i1, i_catch)
 
@@ -463,36 +628,40 @@ class FurataPostprocessor:
         t1_center = self.t1_target(run, i_catch)
 
         fig, axes = plt.subplots(2, 3, figsize=(16, 7), sharex=True)
-        fig.suptitle(f"Catch control terms: {run.kind} run #{run.run_id}  |  {run.log_name}  |  "
-                     f"catch at log t = {t_c:.1f} s")
+        fig.suptitle(title)
 
         # Column 0: pendulum state
         ax = axes[0, 0]
-        self._plot_pend_angle(ax, t, log["pend_pos"][sl],
-                              unwrap=t_before is not None and not from_catch,
-                              anchor=i_catch - i0)
-        ax.set_ylabel("Pendulum angle (rad)")
+        anchor = i_ref - i0 if i0 <= i_ref < i1 else None
+        self._plot_pend_angle(ax, t, log["pend_pos"][sl], unwrap=unwrap, anchor=anchor)
+        ax.set_ylabel(f"Pendulum angle ({self.ang_unit})")
 
         ax = axes[1, 0]
-        ax.plot(t, log["pend_vel"][sl], color="tab:purple", lw=1, label="pend_vel (est)")
+        ax.plot(t, self.ang_scale * log["pend_vel"][sl], color="tab:purple", lw=1,
+                label="pend_vel (est)")
         ax.axhline(0.0, color="k", ls="--", lw=1, label="0")
-        ax.set_ylabel("Pendulum vel (rad/s)")
+        ax.set_ylabel(f"Pendulum vel ({self.ang_unit}/s)")
 
         # Column 1: motor state
         ax = axes[0, 1]
-        ax.plot(t, log["pos"][sl], color="tab:blue", lw=1, label="pos (est)")
-        ax.axhline(t1_center, color="k", ls="--", lw=1, label=f"LQR t1 target ({t1_center:.3f})")
-        ax.set_ylabel("Motor pos (rad)")
+        a = self.ang_scale
+        ax.plot(t, a * log["pos"][sl], color="tab:blue", lw=1, label="pos (est)")
+        if motor_line_at_zero:
+            ax.axhline(0.0, color="k", ls="--", lw=1, label="0")
+        else:
+            ax.axhline(a * t1_center, color="k", ls="--", lw=1,
+                       label=f"LQR t1 target ({a * t1_center:.3g} {self.ang_unit})")
+        ax.set_ylabel(f"Motor pos ({self.ang_unit})")
 
         ax = axes[1, 1]
-        ax.plot(t, log["vel"][sl], color="tab:purple", lw=1, label="vel (est)")
+        ax.plot(t, a * log["vel"][sl], color="tab:purple", lw=1, label="vel (est)")
         ax.axhline(0.0, color="k", ls="--", lw=1, label="0")
-        ax.set_ylabel("Motor vel (rad/s)")
+        ax.set_ylabel(f"Motor vel ({self.ang_unit}/s)")
 
         # Column 2 top: each LQR term (already includes the minus sign)
         ax = axes[0, 2]
         labels = list(LQR_TERM_LABELS)
-        if not self.center_at_catch:
+        if not self.lqr_centered(run, i_catch):
             labels[0] = "-K0*t1"
         for term, lbl, c, k in zip(terms, labels, LQR_TERM_COLORS, self.K):
             ax.plot(t, term, color=c, lw=1, label=f"{lbl}  (K={k:+.3f})")
@@ -510,11 +679,13 @@ class FurataPostprocessor:
         for ax in axes.flat:
             self._shade_states(ax, run, t_c, i0, i1)
             ax.axvline(0.0, color="tab:green", ls=":", lw=1.5)
+            for tv, col, lbl in extra_vlines:
+                ax.axvline(tv, color=col, ls="--", lw=1.2, label=lbl)
             ax.set_xlim(t[0], t[-1])
             ax.grid(True, alpha=0.3)
             ax.legend(loc="upper right", fontsize=7)
         for ax in axes[1]:
-            ax.set_xlabel("Time from catch (s)")
+            ax.set_xlabel(xlabel)
 
         fig.tight_layout()
         return fig
@@ -587,12 +758,12 @@ class FurataPostprocessor:
         # Left top: unwrapped pendulum angle, with upright (2pi*k) and hanging (pi+2pi*k) refs
         ax = ax_pos
         self._plot_pend_angle(ax, t, log["pend_pos"][sl], unwrap=True)
-        ax.set_ylabel("Pendulum angle (rad)")
+        ax.set_ylabel(f"Pendulum angle ({self.ang_unit})")
 
         ax = ax_vel
-        ax.plot(t, t2d, color="tab:purple", lw=1, label="pend_vel (est)")
+        ax.plot(t, self.ang_scale * t2d, color="tab:purple", lw=1, label="pend_vel (est)")
         ax.axhline(0.0, color="k", ls="--", lw=1, label="0")
-        ax.set_ylabel("Pendulum vel (rad/s)")
+        ax.set_ylabel(f"Pendulum vel ({self.ang_unit}/s)")
 
         # Right top (upper): energies
         ax = ax_en
@@ -609,9 +780,9 @@ class FurataPostprocessor:
         ax.set_ylabel("cos(t2)")
         ax.set_ylim(-1.1, 1.1)
         ax_cv = ax.twinx()
-        ax_cv.plot(t, sw["cos_vel"], color="tab:cyan", lw=1, label="cos(t2)·t2d")
+        ax_cv.plot(t, self.ang_scale * sw["cos_vel"], color="tab:cyan", lw=1, label="cos(t2)·t2d")
         ax_cv.axhline(0.0, color="gray", lw=0.8)
-        ax_cv.set_ylabel("cos(t2)·t2d (rad/s)")
+        ax_cv.set_ylabel(f"cos(t2)·t2d ({self.ang_unit}/s)")
         h1, l1 = ax.get_legend_handles_labels()
         h2, l2 = ax_cv.get_legend_handles_labels()
         ax.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=7)
@@ -640,14 +811,123 @@ class FurataPostprocessor:
         fig.tight_layout()
         return fig
 
+    def dist_window(self, run, t_pre=0.2, t_after=2.0):
+        """(i0, i1) for a disturbance run: t_pre s before the event (not before the
+        catch) to t_after s after it. A long t_after may include the next event(s).
+        After a fall it may run past BALANCE into IDLE."""
+        t = self.logs[run.log_name]["t"]
+        e = run.i_event
+        i0 = max(int(np.searchsorted(t, t[e] - t_pre, side="left")), run.i_catch)
+        i1 = int(np.searchsorted(t, t[e] + t_after, side="right"))
+        return i0, min(i1, len(t))
+
+    def plot_disturbance(self, run, t_pre=0.2, t_after=2.0):
+        """2x3 control-term plot of one disturbance recovery, time zero at the event."""
+        i0, i1 = self.dist_window(run, t_pre, t_after)
+        inf = run.info
+        t_e = self.logs[run.log_name]["t"][run.i_event]
+        if inf["fell"]:
+            rec = "FELL"
+        elif inf["settle_s"] is not None:
+            rec = f"settled in {inf['settle_s']:.3f} s"
+        else:
+            rec = "not settled before next event"
+        title = (f"Disturbance #{run.run_id}  |  {run.log_name}  |  log t = {t_e:.2f} s  |  "
+                 f"peak |t2| {self.ang_scale * inf['peak_angle']:.3g} {self.ang_unit}, "
+                 f"peak |t2d| {self.ang_scale * inf['peak_vel']:.3g} {self.ang_unit}/s, {rec}")
+        return self._plot_terms(run, i0, i1, run.i_event, run.i_catch, title,
+                                "Time from disturbance (s)", motor_line_at_zero=True)
+
+    def plot_disturbances(self, t_pre=0.2, t_after=2.0, seed=0, max_runs=None):
+        """Each disturbance recovery (see parse_disturbances), one window at a time."""
+        self._plot_each("dist", seed, max_runs,
+                        lambda r: self.plot_disturbance(r, t_pre, t_after))
+
+    def plot_logs(self, seed=0, max_runs=None):
+        """Each whole log file, same panels as plot_runs (see whole_log_runs)."""
+        self.runs["log"] = self.whole_log_runs()
+        self._plot_each("log", seed, max_runs, self.plot_run)
+
+    def meas_vs_est(self, run):
+        """
+        Measured vs KF-estimated positions over the run, in the filter's frame:
+          motor:    t1_meas            vs pos
+          pendulum: wrap(t2_meas - pi) vs pend_pos   (raw encoder is 0 = hanging;
+                    the KF feeds z[1] = t2_meas - pi, see FurataKFBase::update)
+        Residual = measured - estimated (wrapped for the pendulum) [rad].
+        """
+        log = self.logs[run.log_name]
+        sl = slice(run.i0, run.i1)
+        wrap = lambda a: (a + np.pi) % (2 * np.pi) - np.pi
+        t2_m = wrap(log["t2_meas"][sl] - np.pi)
+        return {"t1_m": log["t1_meas"][sl], "t1_e": log["pos"][sl],
+                "t2_m": t2_m, "t2_e": log["pend_pos"][sl],
+                "r1": log["t1_meas"][sl] - log["pos"][sl],
+                "r2": wrap(t2_m - log["pend_pos"][sl])}
+
+    def plot_meas(self, run):
+        """2x2: estimated vs measured position (top), measured - estimated (bottom);
+        pendulum left, motor right. Residual stats (rms, max) per state in the title
+        and printout."""
+        log = self.logs[run.log_name]
+        t0 = log["t"][run.i0]
+        t = log["t"][run.i0:run.i1] - t0
+        m = self.meas_vs_est(run)
+        a, u = self.ang_scale, self.ang_unit
+        sm = log["sm_state"][run.i0:run.i1]
+
+        stats = []
+        for st in (State.SWING_UP, State.BALANCE):
+            k = sm == st
+            if k.any():
+                stats.append(f"{st.name}: pend rms {a * np.sqrt(np.mean(m['r2'][k] ** 2)):.3g}, "
+                             f"motor rms {a * np.sqrt(np.mean(m['r1'][k] ** 2)):.3g} {u}")
+        print("  meas - est  " + "  |  ".join(stats))
+
+        fig, axes = plt.subplots(2, 2, figsize=(16, 7), sharex=True)
+        fig.suptitle(f"Measured vs estimated: {run.kind} run #{run.run_id}  |  {run.log_name}  |  "
+                     f"log t = {t0:.1f} s\n" + "   ".join(stats), fontsize=10)
+        for col, (j, name) in enumerate((("2", "Pendulum"), ("1", "Motor"))):
+            ax = axes[0, col]
+            ax.plot(t, a * m[f"t{j}_m"], color="tab:gray", lw=1.6, alpha=0.7,
+                    label=f"t{j}_meas" + (" - π (wrapped)" if j == "2" else ""))
+            ax.plot(t, a * m[f"t{j}_e"], color="tab:blue", lw=0.9,
+                    label="pend_pos (KF est)" if j == "2" else "pos (KF est)")
+            ax.axhline(0.0, color="k", ls="--", lw=0.8)
+            ax.set_ylabel(f"{name} angle ({u})")
+
+            ax = axes[1, col]
+            ax.plot(t, a * m[f"r{j}"], color="tab:red", lw=0.8, label="meas - est")
+            ax.axhline(0.0, color="k", ls="--", lw=0.8)
+            ax.set_ylabel(f"{name} meas - est ({u})")
+            ax.set_xlabel("Time from run start (s)")
+            # Fit y to the bulk: one-sample spikes at logging gaps (state changes)
+            # would otherwise squash it. They run off the axis instead.
+            lim = 1.3 * a * np.nanpercentile(np.abs(m[f"r{j}"]), 99)
+            if lim > 0:
+                ax.set_ylim(-lim, lim)
+
+        for ax in axes.flat:
+            self._shade_states(ax, run, t0)
+            ax.set_xlim(t[0], t[-1])
+            ax.grid(True, alpha=0.3)
+            ax.legend(loc="upper right", fontsize=8)
+        fig.tight_layout()
+        return fig
+
+    def plot_meas_all(self, kind="full", seed=0, max_runs=None):
+        """Measured vs estimated positions for each run of `kind`."""
+        self._plot_each(kind, seed, max_runs, self.plot_meas)
+
     def _plot_each(self, kind, seed, max_runs, plot_fn):
         """Call plot_fn(run) for runs of `kind` in random (seeded) order, one
-        blocking window at a time."""
+        blocking window at a time. seed=None: in order (by log, then time)."""
         runs = self.runs[kind]
         if not runs:
             print(f"No '{kind}' runs to plot (did you call parse_runs()?)")
             return
-        order = np.random.default_rng(seed).permutation(len(runs))
+        order = (np.arange(len(runs)) if seed is None
+                 else np.random.default_rng(seed).permutation(len(runs)))
         if max_runs is not None:
             order = order[:max_runs]
 
@@ -688,21 +968,48 @@ if __name__ == "__main__":
     parser.add_argument("log_dirs", nargs="*",
                         default=[logs_root / "full_control_004"],
                         help="One or more folders of .pkl logs (default: logs/full_control_004)")
-    parser.add_argument("--plot", choices=("runs", "catch", "terms", "swingup"), default="runs")
-    parser.add_argument("--kind", choices=RUN_KINDS, default="full")
+    parser.add_argument("--plot", choices=("runs", "log", "catch", "terms", "swingup", "dist", "meas",
+                                           "anim_catch", "anim_dist"),
+                        default="runs",
+                        help="log = each whole log file, unparsed; "
+                             "anim_catch / anim_dist = animated rig replay + plots "
+                             "(FurataRigAnimation.py) of each catch (uses --kind) / "
+                             "disturbance; "
+                             "meas = measured vs KF-estimated positions (uses --kind); "
+                             "dist = each disturbance recovery in logs with 'dist' in the name")
+    parser.add_argument("--kind", choices=KIND_CHOICES, default="full",
+                        help="log = each whole log file, unparsed")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--in-order", action="store_true",
+                        help="Plot in time order (by log, then time) instead of seeded random order")
     parser.add_argument("--max-runs", type=int, default=None)
     parser.add_argument("--t-after", type=float, default=2.0,
-                        help="Seconds after the catch to show (--plot catch / terms)")
+                        help="Seconds after the catch / disturbance to show (--plot catch / terms / dist)")
+    parser.add_argument("--t-pre", type=float, default=0.2,
+                        help="Seconds before each disturbance to show (--plot dist)")
     parser.add_argument("--from-catch", action="store_true",
                         help="Start the catch window AT the catch, showing no swing-up "
                              "(overrides --t-before; --plot catch / terms)")
     parser.add_argument("--t-before", type=float, default=None,
                         help="Start the catch window this many seconds BEFORE SWING_UP starts, "
                              "instead of at the last pendulum wrap (--plot catch / terms)")
+    parser.add_argument("--rad", action="store_true",
+                        help="Show angles in radians instead of degrees")
+    parser.add_argument("--speed", type=float, default=0.25,
+                        help="Animation playback speed vs real time (anim_*; 0.25 = 4x slow-mo)")
+    parser.add_argument("--fps", type=int, default=30, help="Animation frame rate (anim_*)")
+    parser.add_argument("--save-dir", default=None,
+                        help="Save every animation here without showing it (anim_*). "
+                             "Otherwise press s in the live window to save to ./anims")
+    parser.add_argument("--format", choices=("gif", "mp4"), default="gif",
+                        help="Saved animation format (anim_*)")
+    parser.add_argument("--dpi", type=int, default=80,
+                        help="Saved animation dpi (anim_*); 80 -> 1280x560 px")
     args = parser.parse_args()
+    if args.in_order:
+        args.seed = None
 
-    pp = FurataPostprocessor(args.log_dirs)
+    pp = FurataPostprocessor(args.log_dirs, deg=not args.rad)
     pp.parse_runs()
     if args.plot == "runs":
         pp.plot_runs(kind=args.kind, seed=args.seed, max_runs=args.max_runs)
@@ -712,6 +1019,26 @@ if __name__ == "__main__":
                         from_catch=args.from_catch)
     elif args.plot == "swingup":
         pp.plot_swingups(kind=args.kind, seed=args.seed, max_runs=args.max_runs)
+    elif args.plot in ("anim_catch", "anim_dist"):
+        from FurataRigAnimation import RigAnimator
+        ra = RigAnimator(pp, speed=args.speed, fps=args.fps)
+        if args.plot == "anim_catch":
+            # Default: start right at SWING_UP, so the whole swing is shown (--t-before adds lead-up)
+            t_before = 0.0 if (args.t_before is None and not args.from_catch) else args.t_before
+            runs = pp.runs[args.kind]
+            spec_fn = lambda r: ra.catch_spec(r, args.t_after, t_before, args.from_catch)
+        else:
+            runs = pp.runs["dist"]
+            spec_fn = lambda r: ra.dist_spec(r, args.t_pre, args.t_after)
+        ra.run_all(runs, spec_fn, seed=args.seed, max_runs=args.max_runs,
+                   save_dir=args.save_dir, fmt=args.format, dpi=args.dpi)
+    elif args.plot == "meas":
+        pp.plot_meas_all(kind=args.kind, seed=args.seed, max_runs=args.max_runs)
+    elif args.plot == "log":
+        pp.plot_logs(seed=args.seed, max_runs=args.max_runs)
+    elif args.plot == "dist":
+        pp.plot_disturbances(t_pre=args.t_pre, t_after=args.t_after, seed=args.seed,
+                             max_runs=args.max_runs)
     else:
         pp.plot_catches_terms(kind=args.kind, t_after=args.t_after, seed=args.seed,
                               max_runs=args.max_runs, t_before=args.t_before,
