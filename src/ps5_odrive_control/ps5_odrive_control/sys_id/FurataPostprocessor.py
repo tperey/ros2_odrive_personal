@@ -289,8 +289,9 @@ class FurataPostprocessor:
         (an impulsive hit, not slow drift out of the band).
         Each event is stored as a Run (kind "dist") in self.runs["dist"], with info:
           i_limit     next event's start, or the end of the BALANCE block
-          peak_angle  max |t2| from the event to i_limit [rad]
-          peak_vel    max |t2d| from the event to i_limit [rad/s]
+          push_peak   peak deflection in the push direction, before the controller
+                      turns it around (push_peak below) [rad, > 0]
+          peak_angle  max deflection from the event to i_limit, recovery included [rad]
           settle_s    time from the event until |t2| < DIST_SETTLE_ANGLE and
                       |t2d| < DIST_SETTLE_VEL hold for DIST_SETTLE_HOLD_S (None if never)
           fell        BALANCE ended (FELL -> IDLE) without settling after this event
@@ -328,8 +329,8 @@ class FurataPostprocessor:
                             settle_s = float(t[e + s0] - t[e])
                             break
                     info = dict(i_limit=int(lim),
-                                peak_angle=float(np.abs(p[e:lim]).max()),
-                                peak_vel=float(np.abs(v[e:lim]).max()),
+                                push_peak=self.push_peak(log, e, lim),
+                                peak_angle=float(np.abs(self.raw_pend(log)[e:lim]).max()),
                                 settle_s=settle_s,
                                 fell=bool(ended_by_fall and j == len(events) - 1
                                           and settle_s is None))
@@ -347,8 +348,34 @@ class FurataPostprocessor:
                     else "not settled before next event")
                 a, u = self.ang_scale, self.ang_unit
                 print(f"  #{r.run_id:2d} t={self.logs[r.log_name]['t'][r.i_event]:7.2f} s  "
-                      f"peak |t2| {a * inf['peak_angle']:.3g} {u}, "
-                      f"|t2d| {a * inf['peak_vel']:.3g} {u}/s, {rec}")
+                      f"push peak {a * inf['push_peak']:.3g} {u}, "
+                      f"overall peak {a * inf['peak_angle']:.3g} {u}, {rec}")
+
+    @staticmethod
+    def raw_pend(log):
+        """Raw pendulum encoder angle from upright [rad]: wrap(t2_meas - pi) (0 = hanging raw)."""
+        return (log["t2_meas"] - np.pi + np.pi) % (2 * np.pi) - np.pi
+
+    def push_peak(self, log, e, lim, pre_s=0.03):
+        """
+        Peak deflection in the push direction [rad, > 0], from the raw encoder
+        (no derivatives, no KF). Measured against the pre-hit angle (mean over the
+        pre_s before the event). The push direction is the sign of the first sample
+        more than 2 deg away from it. The push peak is the largest deflection that
+        way inside that first lobe, i.e. before the angle comes back through the
+        pre-hit value. Reported as the absolute angle from upright at that sample.
+        """
+        th, t = self.raw_pend(log), log["t"]
+        a = int(np.searchsorted(t, t[e] - pre_s))
+        ref = th[a:e].mean() if e > a else th[e]
+        dev = th[e:lim] - ref
+        far = np.flatnonzero(np.abs(dev) > np.deg2rad(2.0))
+        k0 = int(far[0]) if len(far) else int(np.argmax(np.abs(dev)))
+        sgn = np.sign(dev[k0])
+        back = np.flatnonzero(sgn * dev[k0:] < 0)  # first return through the pre-hit angle
+        k1 = k0 + (int(back[0]) if len(back) else len(dev) - k0)
+        k = k0 + int(np.argmax(sgn * dev[k0:k1]))
+        return float(abs(th[e + k]))
 
     def get_run_data(self, run):
         """Slice every log array to the run. Adds 't_run' (s, zero at run start)."""
@@ -833,8 +860,8 @@ class FurataPostprocessor:
         else:
             rec = "not settled before next event"
         title = (f"Disturbance #{run.run_id}  |  {run.log_name}  |  log t = {t_e:.2f} s  |  "
-                 f"peak |t2| {self.ang_scale * inf['peak_angle']:.3g} {self.ang_unit}, "
-                 f"peak |t2d| {self.ang_scale * inf['peak_vel']:.3g} {self.ang_unit}/s, {rec}")
+                 f"push peak {self.ang_scale * inf['push_peak']:.3g} {self.ang_unit}, "
+                 f"overall peak {self.ang_scale * inf['peak_angle']:.3g} {self.ang_unit}, {rec}")
         return self._plot_terms(run, i0, i1, run.i_event, run.i_catch, title,
                                 "Time from disturbance (s)", motor_line_at_zero=True)
 
@@ -842,6 +869,100 @@ class FurataPostprocessor:
         """Each disturbance recovery (see parse_disturbances), one window at a time."""
         self._plot_each("dist", seed, max_runs,
                         lambda r: self.plot_disturbance(r, t_pre, t_after))
+
+    def recovery_work(self, run):
+        """
+        Total work the controller does to recover from a disturbance [J]:
+          W = integral of |cmd * t1d| dt   (commanded torque x motor velocity)
+        from the event until it settles (settle_s), or until the next event / end
+        of BALANCE if it never settles (a fall). The absolute value counts work in
+        both directions (speeding the arm up and braking it) as effort, rather than
+        letting them cancel. Commanded torque, not measured: a controller-effort
+        metric, not an exact energy.
+        """
+        log = self.logs[run.log_name]
+        t = log["t"]
+        e = run.i_event
+        inf = run.info
+        end = (int(np.searchsorted(t, t[e] + inf["settle_s"])) if inf["settle_s"] is not None
+               else inf["i_limit"])
+        p = np.abs(log["cmd"][e:end] * log["vel"][e:end])
+        return float(np.sum(0.5 * (p[1:] + p[:-1]) * np.diff(t[e:end])))
+
+    def plot_dist_summary(self):
+        """
+        All disturbances, caught or fell, by push peak (how far the push tipped
+        the pendulum before the controller turned it around; raw encoder):
+          left    push peak vs overall peak deflection (recovery included)
+          middle  push peak vs settling time (fell: no settling time, marked at the top)
+          right   push peak vs controller work to recover (recovery_work)
+        The dashed line is the BALANCE fall limit FALL_ANGLE (sm_config.hpp).
+        """
+        runs = self.runs.get("dist", [])
+        if not runs:
+            print("No 'dist' disturbances to plot")
+            return None
+        a, u = self.ang_scale, self.ang_unit
+        fall = load_hpp_constants(CONFIG_DIR / "sm_config.hpp").get("FALL_ANGLE")
+        push = np.array([a * r.info["push_peak"] for r in runs])
+        over = np.array([a * r.info["peak_angle"] for r in runs])
+        fell = np.array([bool(r.info["fell"]) for r in runs])
+        settle = np.array([np.nan if r.info["settle_s"] is None else r.info["settle_s"]
+                           for r in runs])
+        ids = np.array([r.run_id for r in runs])
+        groups = ((~fell, "tab:green", "o", f"caught ({(~fell).sum()})"),
+                  (fell, "tab:red", "X", f"fell ({fell.sum()})"))
+        x_max = 1.1 * max(push.max(), a * fall if fall else 0)
+
+        fig, axs = plt.subplots(1, 3, figsize=(16, 5.5), sharex=True)
+        # 3. vs controller work to recover
+        ax = axs[2]
+        work = np.array([1000 * self.recovery_work(r) for r in runs])  # mJ
+        for sel, c, m, lab in groups:
+            ax.scatter(push[sel], work[sel], color=c, marker=m, s=60, zorder=3, label=lab)
+        ax.set_ylim(0, 1.1 * work.max())
+        ax.set_ylabel("Controller work to recover (mJ)")
+        ax.set_title(r"Push peak vs controller work  $\int |\tau_{cmd}\,\dot\theta_1|\,dt$"
+                     "  (to settled, or to the fall)", fontsize=10)
+        # 1. vs overall peak
+        ax = axs[0]
+        for sel, c, m, lab in groups:
+            ax.scatter(push[sel], over[sel], color=c, marker=m, s=60, zorder=3, label=lab)
+        lim = 1.1 * max(over.max(), x_max)
+        ax.plot([0, lim], [0, lim], color="0.6", lw=0.8, ls=":", label="overall = push peak")
+        if fall:
+            ax.axhline(a * fall, color="k", ls="--", lw=1)
+        ax.set_ylim(0, lim)
+        ax.set_ylabel(f"Overall peak deflection, recovery included ({u})")
+        ax.set_title("Push peak vs overall peak")
+        # 2. vs settling time
+        ax = axs[1]
+        ok = ~np.isnan(settle)
+        for sel, c, m, lab in groups:
+            ax.scatter(push[sel & ok], settle[sel & ok], color=c, marker=m, s=60, zorder=3,
+                       label=lab)
+        top = 1.15 * np.nanmax(settle) if ok.any() else 1.0
+        for x in push[~ok]:  # fell (or never settled): no settling time
+            ax.scatter(x, top, color="tab:red", marker="X", s=60, zorder=3, clip_on=False)
+            ax.annotate("fell", (x, top), xytext=(0, -12), textcoords="offset points",
+                        ha="center", fontsize=8, color="tab:red")
+        ax.set_ylim(0, 1.05 * top)
+        ax.set_ylabel(f"Settling time (s):  |t2| < {a * DIST_SETTLE_ANGLE:.3g} {u} and "
+                      f"|t2d| < {a * DIST_SETTLE_VEL:.3g} {u}/s for {DIST_SETTLE_HOLD_S:g} s",
+                      fontsize=9)
+        ax.set_title("Push peak vs settling time")
+        for ax in axs:
+            if fall:
+                ax.axvline(a * fall, color="k", ls="--", lw=1,
+                           label=f"fall limit {a * fall:.3g} {u}" if ax is axs[0] else None)
+            ax.set_xlim(0, x_max)
+            ax.set_xlabel(f"Push peak: deflection in the push direction ({u}, raw encoder)")
+            ax.grid(True, alpha=0.3)
+        axs[0].legend(loc="lower right", fontsize=8)
+        logs = sorted({r.log_name.split("/")[0] for r in runs})
+        fig.suptitle(f"Disturbance rejection  |  {', '.join(logs)}", fontsize=11)
+        fig.tight_layout()
+        return fig
 
     def plot_logs(self, seed=0, max_runs=None):
         """Each whole log file, same panels as plot_runs (see whole_log_runs)."""
@@ -968,15 +1089,16 @@ if __name__ == "__main__":
     parser.add_argument("log_dirs", nargs="*",
                         default=[logs_root / "full_control_004"],
                         help="One or more folders of .pkl logs (default: logs/full_control_004)")
-    parser.add_argument("--plot", choices=("runs", "log", "catch", "terms", "swingup", "dist", "meas",
-                                           "anim_catch", "anim_dist"),
+    parser.add_argument("--plot", choices=("runs", "log", "catch", "terms", "swingup", "dist", "dist_summary",
+                                           "meas", "anim_catch", "anim_dist"),
                         default="runs",
                         help="log = each whole log file, unparsed; "
                              "anim_catch / anim_dist = animated rig replay + plots "
                              "(FurataRigAnimation.py) of each catch (uses --kind) / "
                              "disturbance; "
                              "meas = measured vs KF-estimated positions (uses --kind); "
-                             "dist = each disturbance recovery in logs with 'dist' in the name")
+                             "dist = each disturbance recovery in logs with 'dist' in the name; "
+                             "dist_summary = all of them by push peak deflection, caught or not")
     parser.add_argument("--kind", choices=KIND_CHOICES, default="full",
                         help="log = each whole log file, unparsed")
     parser.add_argument("--seed", type=int, default=0)
@@ -1039,6 +1161,9 @@ if __name__ == "__main__":
         pp.plot_meas_all(kind=args.kind, seed=args.seed, max_runs=args.max_runs)
     elif args.plot == "log":
         pp.plot_logs(seed=args.seed, max_runs=args.max_runs)
+    elif args.plot == "dist_summary":
+        if pp.plot_dist_summary() is not None:
+            plt.show()
     elif args.plot == "dist":
         pp.plot_disturbances(t_pre=args.t_pre, t_after=args.t_after, seed=args.seed,
                              max_runs=args.max_runs)

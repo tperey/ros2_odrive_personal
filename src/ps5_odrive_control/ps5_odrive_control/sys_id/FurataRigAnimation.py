@@ -367,7 +367,7 @@ class RigAnimator:
             f"settled in {inf['settle_s']:.2f} s" if inf["settle_s"] is not None else "")
         t_e = self.pp.logs[run.log_name]["t"][run.i_event]
         title = (f"Disturbance #{run.run_id}  |  {run.log_name}  |  log t = {t_e:.1f} s (t = 0)  |  "
-                 f"peak {a * inf['peak_angle']:.3g} {u}, {a * inf['peak_vel']:.3g} {u}/s, {rec}")
+                 f"push peak {a * inf['push_peak']:.3g} {u}, overall {a * inf['peak_angle']:.3g} {u}, {rec}")
         return dict(i0=i0, i1=i1, i_ref=run.i_event, title=title, unwrap=False,
                     i_catch=run.i_catch)
 

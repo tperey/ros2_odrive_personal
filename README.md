@@ -19,7 +19,7 @@
   - Superimpose a disturbance sine excitation into the controller, and get a BODE PLOT near upright
     - Consider using it to quantify how good your model is?
   - Do a better sine-sweep experiment to get a bode plot near bottom, as well, if desired
-  - QUANTIFY the biggest disturbance the system can reject
+  - QUANTIFY the biggest disturbance the system can reject, using known motor-generated impulses
 
 ### Lower priority
 - Close-out TODO's in Furata State Machine, and/or clean-up code and comments
