@@ -998,6 +998,9 @@ if __name__ == "__main__":
     parser.add_argument("--speed", type=float, default=0.25,
                         help="Animation playback speed vs real time (anim_*; 0.25 = 4x slow-mo)")
     parser.add_argument("--fps", type=int, default=30, help="Animation frame rate (anim_*)")
+    parser.add_argument("--anim-layout", choices=("terms", "plots"), default="terms",
+                        help="anim_*: terms = rig top left, torques top right, control terms "
+                             "bottom right; plots = rig across the top, torques bottom right")
     parser.add_argument("--save-dir", default=None,
                         help="Save every animation here without showing it (anim_*). "
                              "Otherwise press s in the live window to save to ./anims")
@@ -1021,7 +1024,7 @@ if __name__ == "__main__":
         pp.plot_swingups(kind=args.kind, seed=args.seed, max_runs=args.max_runs)
     elif args.plot in ("anim_catch", "anim_dist"):
         from FurataRigAnimation import RigAnimator
-        ra = RigAnimator(pp, speed=args.speed, fps=args.fps)
+        ra = RigAnimator(pp, speed=args.speed, fps=args.fps, layout=args.anim_layout)
         if args.plot == "anim_catch":
             # Default: start right at SWING_UP, so the whole swing is shown (--t-before adds lead-up)
             t_before = 0.0 if (args.t_before is None and not args.from_catch) else args.t_before

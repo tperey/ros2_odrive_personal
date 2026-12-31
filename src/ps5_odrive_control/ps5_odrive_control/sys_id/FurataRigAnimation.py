@@ -32,7 +32,8 @@ from matplotlib.animation import FuncAnimation, PillowWriter, FFMpegWriter
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
-from FurataPostprocessor import CONFIG_DIR, State, load_hpp_constants
+from FurataPostprocessor import (CONFIG_DIR, LQR_TERM_COLORS, LQR_TERM_LABELS, State,
+                                 load_hpp_constants)
 
 DEFAULT_ARM1_HPP = CONFIG_DIR / "arm1.hpp"
 DEFAULT_ARM2_HPP = CONFIG_DIR / "arm2.hpp"
@@ -45,14 +46,18 @@ ARM_COLOR, PEND_COLOR, TAU_COLOR = "tab:blue", "tab:orange", "tab:red"
 
 class RigAnimator:
     def __init__(self, pp, speed=0.25, fps=30, trail_s=0.12, az_deg=35.0, el_deg=22.0,
-                 arm1_hpp=DEFAULT_ARM1_HPP, arm2_hpp=DEFAULT_ARM2_HPP):
+                 layout="terms", arm1_hpp=DEFAULT_ARM1_HPP, arm2_hpp=DEFAULT_ARM2_HPP):
         """
         pp: a FurataPostprocessor with logs loaded and runs parsed.
         speed: playback speed vs real time (0.25 = 4x slow motion).
         fps: frames per second of the animation (live and saved).
         trail_s: length of the pendulum-tip trail [s of log time].
         az_deg, el_deg: 3D camera azimuth / elevation.
+        layout: "terms" = rig top left/middle, torques top right, control-term
+                breakdown bottom right (swing-up: energy pump vs centering PD;
+                balance: LQR terms); "plots" = rig across the top, torques bottom right.
         """
+        self.layout = layout
         self.pp = pp
         self.speed, self.fps, self.trail_s = speed, fps, trail_s
         a1, a2 = load_hpp_constants(arm1_hpp), load_hpp_constants(arm2_hpp)
@@ -83,12 +88,58 @@ class RigAnimator:
         a = np.linspace(a0, a1, n)
         return np.stack([r * np.cos(a), r * np.sin(a), np.full_like(a, z)], axis=-1)
 
+    # ------------------------------------------------------- control terms
+    def control_terms(self, run, i0, i1, i_catch):
+        """
+        Torque terms over log samples [i0, i1), NaN where a controller isn't running:
+          SWING_UP: energy pump and (if CENTER_PD) centering PD, as in
+                    FurataPostprocessor.swingup_terms; the PD's t1 offset is measured
+                    from pos at the first sample of that SWING_UP block (the filter
+                    seed _x0), even if the block starts before the window.
+          BALANCE:  each -K_i*x_i (FurataPostprocessor.lqr_terms, from i_catch).
+        Returns (list of (label, color, linestyle, array), unclamped total).
+        """
+        pp = self.pp
+        log = pp.logs[run.log_name]
+        sm_all = log["sm_state"]
+        n = i1 - i0
+        pump, pd = np.full(n, np.nan), np.full(n, np.nan)
+        total = np.full(n, np.nan)
+        for st, a, b in pp._window_blocks(run, i0, i1):
+            if st != State.SWING_UP:
+                continue
+            s0 = a
+            while s0 > 0 and sm_all[s0 - 1] == State.SWING_UP:
+                s0 -= 1
+            sl = slice(a, b)
+            sw = pp.swingup_terms(log["pend_pos"][sl], log["pend_vel"][sl],
+                                  log["pos"][sl] - log["pos"][s0], log["vel"][sl])
+            pump[a - i0:b - i0] = sw["pump"]
+            pd[a - i0:b - i0] = sw["pd"]
+            total[a - i0:b - i0] = sw["law"]
+        terms = [("swing-up energy pump", "tab:cyan", "-", pump)]
+        if pp.swing_pd:
+            terms.append(("swing-up centering PD", "tab:olive", "-", pd))
+
+        if i_catch is not None and i_catch >= 0:
+            lqr, lqr_sum = pp.lqr_terms(run, i0, i1, i_catch)
+            labels = list(LQR_TERM_LABELS)
+            if not pp.lqr_centered(run, i_catch):
+                labels[0] = "-K0*t1"
+            for term, lbl, c in zip(lqr, labels, LQR_TERM_COLORS):
+                terms.append((f"LQR {lbl}", c, "-", term))
+            bal = ~np.isnan(lqr_sum)
+            total[bal] = lqr_sum[bal]
+        terms = [tm for tm in terms if np.any(np.isfinite(tm[3]))]
+        return terms, total
+
     # -------------------------------------------------------------- figure
-    def build(self, run, i0, i1, i_ref, title, unwrap=False, fig=None):
+    def build(self, run, i0, i1, i_ref, title, unwrap=False, i_catch=None, fig=None):
         """
         Lay out the figure and return (fig, FuncAnimation) for log samples
         [i0, i1), time zero at i_ref. unwrap: unwrap the pendulum angle plot
         (anchored at i_ref), for windows that include the swing-up.
+        i_catch: start of the BALANCE block in the window (LQR terms, "terms" layout).
         fig: a Figure to draw into (e.g. an Agg one for saving); default pyplot.
         """
         pp = self.pp
@@ -102,17 +153,22 @@ class RigAnimator:
 
         if fig is None:
             fig = plt.figure(figsize=(16, 7))
-        gs = fig.add_gridspec(3, 6, height_ratios=[3.2, 1, 1], hspace=0.3, wspace=0.45,
+        terms_layout = self.layout == "terms"
+        gs = fig.add_gridspec(3, 6, height_ratios=[2.6 if terms_layout else 3.2, 1, 1],
+                              hspace=0.3, wspace=0.45 if not terms_layout else 0.55,
                               left=0.05, right=0.99, top=0.95, bottom=0.07)
         fig.suptitle(f"{title}  |  {self.speed:g}x speed", fontsize=11)
 
         # ---------------- top: 3D view and top view
         # 3D view: the whole top row, centered (its box shrinks to the scene's shape).
         # Top view: a small inset in the free space at the right.
-        ax3 = fig.add_subplot(gs[0, :])
+        # "terms" layout: same idea, in the top left/middle (cols 0-3).
+        rig_slot = gs[0, 0:4] if terms_layout else gs[0, :]
+        ax3 = fig.add_subplot(rig_slot)
         ax3.set_anchor("C")
-        top_bb = gs[0, :].get_position(fig)
-        axt = fig.add_axes([top_bb.x1 - 0.16, top_bb.y0 + 0.02, 0.16, top_bb.height - 0.04])
+        top_bb = rig_slot.get_position(fig)
+        inset_w = 0.12 if terms_layout else 0.16
+        axt = fig.add_axes([top_bb.x1 - inset_w, top_bb.y0 + 0.02, inset_w, top_bb.height - 0.04])
         axt.set_anchor("E")
         for ax in (ax3, axt):
             ax.set_aspect("equal", adjustable="box")  # shrink the box, keep the limits
@@ -169,7 +225,11 @@ class RigAnimator:
         ax_pv = fig.add_subplot(gs[2, 0:2], sharex=ax_p)
         ax_m = fig.add_subplot(gs[1, 2:4], sharex=ax_p)
         ax_mv = fig.add_subplot(gs[2, 2:4], sharex=ax_p)
-        ax_tau = fig.add_subplot(gs[1:3, 4:6], sharex=ax_p)
+        if terms_layout:
+            ax_tau = fig.add_subplot(gs[0, 4:6], sharex=ax_p)
+            ax_terms = fig.add_subplot(gs[1:3, 4:6], sharex=ax_p)
+        else:
+            ax_tau = fig.add_subplot(gs[1:3, 4:6], sharex=ax_p)
 
         anchor = i_ref - i0 if (unwrap and i0 <= i_ref < i1) else None
         pp._plot_pend_angle(ax_p, t, t2, unwrap=unwrap, anchor=anchor)
@@ -192,10 +252,23 @@ class RigAnimator:
         ax_tau.set_ylabel("Motor torque (Nm)")
         for ax in (ax_pv, ax_m, ax_mv):
             ax.axhline(0.0, color="k", ls="--", lw=0.8)
-        for ax in (ax_pv, ax_mv, ax_tau):
+        for ax in (ax_pv, ax_mv, ax_terms if terms_layout else ax_tau):
             ax.set_xlabel("Time (s)")
 
         plots = [(ax_p, y_p), (ax_pv, y_pv), (ax_m, y_m), (ax_mv, y_mv), (ax_tau, cmd)]
+        if terms_layout:
+            terms, total = self.control_terms(run, i0, i1, i_catch)
+            for lbl, c, ls, y in terms:
+                ax_terms.plot(t, y, color=c, ls=ls, lw=1, label=lbl)
+            ax_terms.plot(t, total, color="k", ls="--", lw=1, label="sum (before clamp)")
+            ax_terms.axhline(0.0, color="gray", lw=0.8)
+            ax_terms.set_ylabel("Control terms (Nm)")
+            plots.append((ax_terms, None))  # cursor only; per-term dots below
+        # Same-color dots riding each control term (hidden where NaN, e.g. IDLE)
+        term_dots = []
+        if terms_layout:
+            term_dots = [(ax_terms.plot([], [], "o", color=c, ms=5, zorder=10)[0], y)
+                         for _, c, _, y in terms]
         cursors, dots = [], []
         for ax, y in plots:
             pp._shade_states(ax, run, log["t"][i_ref], i0, i1)
@@ -204,7 +277,7 @@ class RigAnimator:
             ax.legend(loc="upper right", fontsize=7)
             ax.tick_params(labelsize=8)
             cursors.append(ax.axvline(t[0], color="k", lw=1.2, alpha=0.8))
-            dots.append(ax.plot([], [], "o", color="k", ms=5, zorder=10)[0])
+            dots.append(ax.plot([], [], "o", color="k", ms=5, zorder=10)[0] if y is not None else None)
 
         # ---------------- frames
         n_frames = max(int(np.ceil((t[-1] - t[0]) / self.speed * self.fps)) + 1, 2)
@@ -218,7 +291,8 @@ class RigAnimator:
         tau_max = pp.tau_max
 
         animated = [arm3, pend3, com3, pivot3, trail3, tau3, tau3_end,
-                    armt, pendt, tipt, *cursors, *dots]
+                    armt, pendt, tipt, *cursors, *[d for d in dots if d is not None],
+                    *[d for d, _ in term_dots]]
 
         def update(f):
             k, tf = idx[f], t_frames[f]
@@ -259,6 +333,9 @@ class RigAnimator:
             # Cursors
             for cur, dot, (_, y) in zip(cursors, dots, plots):
                 cur.set_xdata([tf, tf])
+                if dot is not None:
+                    dot.set_data([tf], [np.interp(tf, t, y)])
+            for dot, y in term_dots:
                 dot.set_data([tf], [np.interp(tf, t, y)])
             return animated
 
@@ -278,7 +355,8 @@ class RigAnimator:
         t_c = self.pp.logs[run.log_name]["t"][i_catch]
         title = (f"Swing-up and catch: {run.kind} run #{run.run_id}  |  {run.log_name}  |  "
                  f"catch at log t = {t_c:.1f} s (t = 0)")
-        return dict(i0=i0, i1=i1, i_ref=i_catch, title=title, unwrap=not from_catch)
+        return dict(i0=i0, i1=i1, i_ref=i_catch, title=title, unwrap=not from_catch,
+                    i_catch=i_catch)
 
     def dist_spec(self, run, t_pre=0.2, t_after=2.0):
         """Window spec for a disturbance recovery (see FurataPostprocessor.dist_window)."""
@@ -290,7 +368,8 @@ class RigAnimator:
         t_e = self.pp.logs[run.log_name]["t"][run.i_event]
         title = (f"Disturbance #{run.run_id}  |  {run.log_name}  |  log t = {t_e:.1f} s (t = 0)  |  "
                  f"peak {a * inf['peak_angle']:.3g} {u}, {a * inf['peak_vel']:.3g} {u}/s, {rec}")
-        return dict(i0=i0, i1=i1, i_ref=run.i_event, title=title, unwrap=False)
+        return dict(i0=i0, i1=i1, i_ref=run.i_event, title=title, unwrap=False,
+                    i_catch=run.i_catch)
 
     # ---------------------------------------------------------- show / save
     def save(self, run, spec, path, dpi=80):
