@@ -102,15 +102,18 @@ class RigAnimator:
 
         if fig is None:
             fig = plt.figure(figsize=(16, 7))
-        gs = fig.add_gridspec(3, 6, height_ratios=[2.8, 1, 1], hspace=0.3, wspace=0.45,
+        gs = fig.add_gridspec(3, 6, height_ratios=[3.2, 1, 1], hspace=0.3, wspace=0.45,
                               left=0.05, right=0.99, top=0.95, bottom=0.07)
         fig.suptitle(f"{title}  |  {self.speed:g}x speed", fontsize=11)
 
         # ---------------- top: 3D view and top view
-        ax3 = fig.add_subplot(gs[0, 0:4])
-        axt = fig.add_subplot(gs[0, 4:6])
-        ax3.set_anchor("E")  # the boxes shrink to the scene; sit them side by side
-        axt.set_anchor("W")
+        # 3D view: the whole top row, centered (its box shrinks to the scene's shape).
+        # Top view: a small inset in the free space at the right.
+        ax3 = fig.add_subplot(gs[0, :])
+        ax3.set_anchor("C")
+        top_bb = gs[0, :].get_position(fig)
+        axt = fig.add_axes([top_bb.x1 - 0.16, top_bb.y0 + 0.02, 0.16, top_bb.height - 0.04])
+        axt.set_anchor("E")
         for ax in (ax3, axt):
             ax.set_aspect("equal", adjustable="box")  # shrink the box, keep the limits
             ax.set_xticks([]), ax.set_yticks([])
@@ -136,7 +139,7 @@ class RigAnimator:
                 for z in (MOTOR_TOP, MOTOR_BOT)]
         pts += list(ring)
         cu, cv, _ = self.proj(np.array(pts))
-        pad = 0.02
+        pad = 0.008
         ax3.set_xlim(cu.min() - pad, cu.max() + pad)
         ax3.set_ylim(cv.min() - pad, cv.max() + pad)
 
@@ -148,9 +151,6 @@ class RigAnimator:
         trail3, = ax3.plot([], [], color=PEND_COLOR, lw=1, alpha=0.5, zorder=2)
         tau3, = ax3.plot([], [], color=TAU_COLOR, lw=2.5, zorder=6)
         tau3_end, = ax3.plot([], [], ">", color=TAU_COLOR, ms=6, zorder=6)
-        # Kept inside ax3: with blitting, anything drawn outside the axes smears
-        info = ax3.text(0.02, 0.97, "", transform=ax3.transAxes, va="top", family="monospace",
-                        fontsize=9)
 
         # Top view (looking down z): tip path, arm, pendulum projection
         ang = np.linspace(0, 2 * np.pi, 200)
@@ -214,16 +214,14 @@ class RigAnimator:
         # clock stays smooth across logging gaps (~150 ms at state changes).
         idx = np.clip(np.searchsorted(t, t_frames, side="right") - 1, 0, len(t) - 1)
         t2u = np.unwrap(t2)
-        GAP_S = 0.02
         n_trail = max(int(self.trail_s / max(np.median(np.diff(t)), 1e-4)), 1)
         tau_max = pp.tau_max
 
-        animated = [arm3, pend3, com3, pivot3, trail3, tau3, tau3_end, info,
+        animated = [arm3, pend3, com3, pivot3, trail3, tau3, tau3_end,
                     armt, pendt, tipt, *cursors, *dots]
 
         def update(f):
             k, tf = idx[f], t_frames[f]
-            in_gap = k + 1 < len(t) and t[k + 1] - t[k] > GAP_S and tf > t[k]
             th1, th2 = np.interp(tf, t, t1), np.interp(tf, t, t2u)
             cmd_f = np.interp(tf, t, cmd)
             hub, A, C, P = self.rig_points(th1, th2)
@@ -254,8 +252,6 @@ class RigAnimator:
             else:
                 tau3.set_data([], [])
                 tau3_end.set_data([], [])
-            info.set_text(f"t   {tf:+6.3f} s\n{State(int(sm[k])).name}\ncmd {cmd_f:+5.2f} Nm"
-                          + ("\n(log gap)" if in_gap else ""))
             # Top view
             armt.set_data([0, A[0]], [0, A[1]])
             pendt.set_data([A[0], P[0]], [A[1], P[1]])
