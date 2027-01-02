@@ -32,9 +32,11 @@ from matplotlib.animation import FuncAnimation, PillowWriter, FFMpegWriter
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
-from FurataPostprocessor import (CONFIG_DIR, LQR_TERM_COLORS, LQR_TERM_LABELS, State,
+from FurataPostprocessor import (CONFIG_DIR, LQR_TERM_COLORS, LQR_TERM_LABELS,
+                                 LQR_TERM_LABEL_UNCENTERED, State,
                                  load_hpp_constants)
 
+GAP_HOLD_S = 0.005  # [s] sample spacing above this is a logging gap: hold, don't ramp
 DEFAULT_ARM1_HPP = CONFIG_DIR / "arm1.hpp"
 DEFAULT_ARM2_HPP = CONFIG_DIR / "arm2.hpp"
 
@@ -117,37 +119,46 @@ class RigAnimator:
             pump[a - i0:b - i0] = sw["pump"]
             pd[a - i0:b - i0] = sw["pd"]
             total[a - i0:b - i0] = sw["law"]
-        terms = [("swing-up energy pump", "tab:cyan", "-", pump)]
+        terms = [("energy pump", "tab:cyan", "-", pump)]
         if pp.swing_pd:
-            terms.append(("swing-up centering PD", "tab:olive", "-", pd))
+            terms.append(("centering PD", "tab:olive", "-", pd))
 
         if i_catch is not None and i_catch >= 0:
             lqr, lqr_sum = pp.lqr_terms(run, i0, i1, i_catch)
             labels = list(LQR_TERM_LABELS)
             if not pp.lqr_centered(run, i_catch):
-                labels[0] = "-K0*t1"
+                labels[0] = LQR_TERM_LABEL_UNCENTERED
             for term, lbl, c in zip(lqr, labels, LQR_TERM_COLORS):
-                terms.append((f"LQR {lbl}", c, "-", term))
+                terms.append((lbl, c, "-", term))
             bal = ~np.isnan(lqr_sum)
             total[bal] = lqr_sum[bal]
         terms = [tm for tm in terms if np.any(np.isfinite(tm[3]))]
         return terms, total
 
     # -------------------------------------------------------------- figure
-    def build(self, run, i0, i1, i_ref, title, unwrap=False, i_catch=None, fig=None):
+    def build(self, run, i0, i1, i_ref, title, unwrap=False, i_catch=None, fig=None,
+              zero_t1=False, t_start=None):
         """
         Lay out the figure and return (fig, FuncAnimation) for log samples
         [i0, i1), time zero at i_ref. unwrap: unwrap the pendulum angle plot
         (anchored at i_ref), for windows that include the swing-up.
         i_catch: start of the BALANCE block in the window (LQR terms, "terms" layout).
         fig: a Figure to draw into (e.g. an Agg one for saving); default pyplot.
+        zero_t1: show the motor angle relative to its value at the window start
+        (plot and rig); otherwise the logged pos as is.
+        t_start: log time to start the window at (default t[i0]); may fall inside
+        a logging gap. Across a gap (> GAP_HOLD_S between samples) every trace
+        and the rig hold the last logged value (zero-order hold), not a ramp.
         """
         pp = self.pp
         log = pp.logs[run.log_name]
         sl = slice(i0, i1)
         t_log = log["t"][sl]
         t = t_log - log["t"][i_ref]
+        t_lo = (t_start - log["t"][i_ref]) if t_start is not None else t[0]
         t1, t2 = log["pos"][sl], log["pend_pos"][sl]
+        if zero_t1:
+            t1 = t1 - t1[0]
         a, u = pp.ang_scale, pp.ang_unit
         sm = log["sm_state"][sl]
 
@@ -236,19 +247,19 @@ class RigAnimator:
         y_p = ax_p.get_lines()[0].get_ydata()  # the trace as drawn (unwrapped/shifted)
         ax_p.set_ylabel(f"Pend angle ({u})")
         y_pv = a * log["pend_vel"][sl]
-        ax_pv.plot(t, y_pv, color="tab:purple", lw=1, label="pend_vel (est)")
+        ax_pv.plot(t, y_pv, color="tab:purple", lw=1, label=r"$\dot\theta_2$")
         ax_pv.set_ylabel(f"Pend vel ({u}/s)")
         y_m = a * t1
-        ax_m.plot(t, y_m, color=ARM_COLOR, lw=1, label="pos (est)")
+        ax_m.plot(t, y_m, color=ARM_COLOR, lw=1, label=r"$\theta_1$")
         ax_m.set_ylabel(f"Motor angle ({u})")
         y_mv = a * log["vel"][sl]
-        ax_mv.plot(t, y_mv, color="tab:purple", lw=1, label="vel (est)")
+        ax_mv.plot(t, y_mv, color="tab:purple", lw=1, label=r"$\dot\theta_1$")
         ax_mv.set_ylabel(f"Motor vel ({u}/s)")
         cmd = log["cmd"][sl]
-        ax_tau.plot(t, cmd, color="k", lw=1, label="cmd (SM)")
-        ax_tau.plot(t, log["tau_set"][sl], color="tab:orange", lw=1, label="tau_set (ODrive)")
+        ax_tau.plot(t, cmd, color="k", lw=1, label=r"$\tau_{cmd}$")
+        ax_tau.plot(t, log["tau_set"][sl], color="tab:orange", lw=1, label=r"$\tau_{set}$")
         ax_tau.plot(t, log["tau_act"][sl], color="tab:red", lw=0.8, alpha=0.7,
-                    label="tau_act (measured)")
+                    label=r"$\tau_{meas}$")
         ax_tau.set_ylabel("Motor torque (Nm)")
         for ax in (ax_pv, ax_m, ax_mv):
             ax.axhline(0.0, color="k", ls="--", lw=0.8)
@@ -260,7 +271,7 @@ class RigAnimator:
             terms, total = self.control_terms(run, i0, i1, i_catch)
             for lbl, c, ls, y in terms:
                 ax_terms.plot(t, y, color=c, ls=ls, lw=1, label=lbl)
-            ax_terms.plot(t, total, color="k", ls="--", lw=1, label="sum (before clamp)")
+            ax_terms.plot(t, total, color="k", ls="--", lw=1, label="sum")
             ax_terms.axhline(0.0, color="gray", lw=0.8)
             ax_terms.set_ylabel("Control terms (Nm)")
             plots.append((ax_terms, None))  # cursor only; per-term dots below
@@ -272,7 +283,10 @@ class RigAnimator:
         cursors, dots = [], []
         for ax, y in plots:
             pp._shade_states(ax, run, log["t"][i_ref], i0, i1)
-            ax.set_xlim(t[0], t[-1])
+            ax.set_xlim(t_lo, t[-1])
+            for ln in ax.get_lines():  # hold the last value across logging gaps
+                if len(np.atleast_1d(ln.get_xdata())) == len(t):
+                    ln.set_drawstyle("steps-post")
             ax.grid(True, alpha=0.3)
             ax.legend(loc="upper right", fontsize=7)
             ax.tick_params(labelsize=8)
@@ -280,12 +294,19 @@ class RigAnimator:
             dots.append(ax.plot([], [], "o", color="k", ms=5, zorder=10)[0] if y is not None else None)
 
         # ---------------- frames
-        n_frames = max(int(np.ceil((t[-1] - t[0]) / self.speed * self.fps)) + 1, 2)
-        t_frames = np.linspace(t[0], t[-1], n_frames)
+        n_frames = max(int(np.ceil((t[-1] - t_lo) / self.speed * self.fps)) + 1, 2)
+        t_frames = np.linspace(t_lo, t[-1], n_frames)
         # Last sample at or before each frame (for discrete things: state, trail).
-        # Continuous things are interpolated at the frame time, so the playback
-        # clock stays smooth across logging gaps (~150 ms at state changes).
+        # Continuous things are interpolated between samples at the frame time,
+        # except across a logging gap (~150 ms at state changes), where they hold
+        # the last logged value.
         idx = np.clip(np.searchsorted(t, t_frames, side="right") - 1, 0, len(t) - 1)
+        dt_next = np.r_[np.diff(t), 0.0]
+        in_gap = dt_next[idx] > GAP_HOLD_S
+
+        def at(f, y):
+            """Value of y at frame f: held across gaps, else interpolated."""
+            return y[idx[f]] if in_gap[f] else np.interp(t_frames[f], t, y)
         t2u = np.unwrap(t2)
         n_trail = max(int(self.trail_s / max(np.median(np.diff(t)), 1e-4)), 1)
         tau_max = pp.tau_max
@@ -296,8 +317,8 @@ class RigAnimator:
 
         def update(f):
             k, tf = idx[f], t_frames[f]
-            th1, th2 = np.interp(tf, t, t1), np.interp(tf, t, t2u)
-            cmd_f = np.interp(tf, t, cmd)
+            th1, th2 = at(f, t1), at(f, t2u)
+            cmd_f = at(f, cmd)
             hub, A, C, P = self.rig_points(th1, th2)
             (hu, hv, _), (au, av, ad), (cu_, cv_, _), (pu, pv, pdp) = (self.proj(q) for q in (hub, A, C, P))
             arm3.set_data([hu, au], [hv, av])
@@ -334,9 +355,9 @@ class RigAnimator:
             for cur, dot, (_, y) in zip(cursors, dots, plots):
                 cur.set_xdata([tf, tf])
                 if dot is not None:
-                    dot.set_data([tf], [np.interp(tf, t, y)])
+                    dot.set_data([tf], [at(f, y)])
             for dot, y in term_dots:
-                dot.set_data([tf], [np.interp(tf, t, y)])
+                dot.set_data([tf], [at(f, y)])
             return animated
 
         anim = FuncAnimation(fig, update, frames=n_frames, interval=1000 / self.fps,
@@ -348,15 +369,15 @@ class RigAnimator:
     def catch_spec(self, run, t_after=2.0, t_before=0.0, from_catch=False):
         """Window spec for a swing-up + catch run: from t_before s before SWING_UP
         starts (default: at the start), so the whole swing is shown. None if no catch."""
-        win = self.pp.catch_window(run, t_after, t_before, from_catch)
+        win = self.pp.catch_window(run, t_after, t_before, from_catch, with_t_start=True)
         if win is None:
             return None
-        i0, i_catch, i1 = win
+        i0, i_catch, i1, t_start = win
         t_c = self.pp.logs[run.log_name]["t"][i_catch]
         title = (f"Swing-up and catch: {run.kind} run #{run.run_id}  |  {run.log_name}  |  "
                  f"catch at log t = {t_c:.1f} s (t = 0)")
         return dict(i0=i0, i1=i1, i_ref=i_catch, title=title, unwrap=not from_catch,
-                    i_catch=i_catch)
+                    i_catch=i_catch, zero_t1=True, t_start=t_start)
 
     def dist_spec(self, run, t_pre=0.2, t_after=2.0):
         """Window spec for a disturbance recovery (see FurataPostprocessor.dist_window)."""
@@ -400,6 +421,11 @@ class RigAnimator:
         if max_runs is not None:
             order = order[:max_runs]
         out_dir = Path(save_dir) if save_dir else Path.cwd() / "anims"
+        # Live windows: keep each closed window's figure, animation and timer alive
+        # until the end. On the macosx backend, closing a window lets FuncAnimation
+        # drop its timer, which gets garbage-collected while the native timer still
+        # fires -> segfault ("Python quit unexpectedly") instead of the next window.
+        keep_alive = []
 
         for n, k in enumerate(order):
             run = runs[k]
@@ -425,5 +451,6 @@ class RigAnimator:
                     self.save(run, spec, path, dpi)
 
             fig.canvas.mpl_connect("key_press_event", on_key)
+            keep_alive.append((fig, anim, anim.event_source))
             print("  space = pause/resume, s = save, close window = next")
             plt.show()

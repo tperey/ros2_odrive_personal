@@ -90,7 +90,9 @@ G = 9.81  # matches the 9.81f in _swingUpTorque
 # LQR state x = [t1 - t1_center, wrap(t2 - pi), t1d, t2d] = logged
 # [pos - pos@catch, pend_pos, vel, pend_vel] (telemetry sends x_hat directly).
 LQR_STATE_KEYS = ("pos", "pend_pos", "vel", "pend_vel")
-LQR_TERM_LABELS = ("-K0*(t1-t1c)", "-K1*t2", "-K2*t1d", "-K3*t2d")
+LQR_TERM_LABELS = (r"$-K_{\theta_1}(\theta_1-\theta_{1,c})$", r"$-K_{\theta_2}\,\theta_2$",
+                   r"$-K_{\dot\theta_1}\,\dot\theta_1$", r"$-K_{\dot\theta_2}\,\dot\theta_2$")
+LQR_TERM_LABEL_UNCENTERED = r"$-K_{\theta_1}\,\theta_1$"
 LQR_TERM_COLORS = ("tab:blue", "tab:green", "tab:purple", "tab:brown")
 
 
@@ -384,16 +386,22 @@ class FurataPostprocessor:
         data["t_run"] = data["t"] - data["t"][0]
         return data
 
-    def catch_window(self, run, t_after=2.0, t_before=None, from_catch=False):
+    def catch_window(self, run, t_after=2.0, t_before=None, from_catch=False,
+                     with_t_start=False):
         """
         Log index window [i0, i1) around the SWING_UP->BALANCE catch.
           i0 = default: first sample after the LAST +/-pi wrap of pend_pos in SWING_UP
                (falls back to the SWING_UP start if it never wrapped)
-               t_before given: t_before seconds BEFORE the SWING_UP start (reaches
-               back into the preceding IDLE; clipped to the log start)
+               t_before given: the last sample at or before t_before seconds
+               before the SWING_UP start (reaches back into the preceding IDLE;
+               clipped to the log start). If that start time falls inside the
+               ~150 ms motor-start logging gap, i0 is the last sample before the
+               gap, whose values hold until the next sample.
                from_catch: the catch itself (no swing-up shown; overrides t_before)
           i1 = t_after seconds after the catch, clipped to the run end
         Returns (i0, i_catch, i1), or None if the run has no SWING_UP->BALANCE.
+        with_t_start: also return t_start, the log time the window should start
+        at (t_before s before SWING_UP exactly, else t[i0]): (i0, i_catch, i1, t_start).
         """
         segs = run.segments
         k = next((k for k in range(1, len(segs))
@@ -407,7 +415,9 @@ class FurataPostprocessor:
         if from_catch:
             i0 = i_catch
         elif t_before is not None:
-            i0 = int(np.searchsorted(t, t[su_start] - t_before, side="left"))
+            # last sample at or before the start time (holds through a logging gap)
+            i0 = max(int(np.searchsorted(t, t[su_start] - t_before, side="right")) - 1, 0)
+            i0 = min(i0, su_start)
         else:
             # A wrap is a jump of more than pi between consecutive samples
             pend = log["pend_pos"][su_start:i_catch]
@@ -416,6 +426,10 @@ class FurataPostprocessor:
 
         i1 = int(np.searchsorted(t, t[i_catch] + t_after, side="right"))
         i1 = min(i1, run.i1)
+        if with_t_start:
+            t_start = (max(t[su_start] - t_before, t[i0])
+                       if (t_before is not None and not from_catch) else t[i0])
+            return i0, i_catch, i1, t_start
         return i0, i_catch, i1
 
     # ----------------------------------------------------------------- plotting
@@ -445,27 +459,26 @@ class FurataPostprocessor:
         Computed in rad, drawn in display units (self.ang_scale).
         """
         a = self.ang_scale
-        up_k, down_k = ("360k", "180+360k") if self.deg else ("2πk", "π+2πk")
         if not unwrap:
-            ax.plot(t, a * pend_pos, color="tab:blue", lw=1, label="pend_pos (est)")
-            ax.axhline(0.0, color="k", ls="--", lw=1, label="upright target (0)")
+            ax.plot(t, a * pend_pos, color="tab:blue", lw=1, label=r"$\theta_2$")
+            ax.axhline(0.0, color="k", ls="--", lw=1, label="upright")
             return
         y = np.unwrap(pend_pos)
         if anchor is not None:
             y = y - 2 * np.pi * np.round(y[anchor] / (2 * np.pi))
-            ax.plot(t, a * y, color="tab:blue", lw=1, label="pend_pos (unwrapped)")
-            ax.axhline(0.0, color="k", ls="--", lw=1, label="upright target (0)")
+            ax.plot(t, a * y, color="tab:blue", lw=1, label=r"$\theta_2$")
+            ax.axhline(0.0, color="k", ls="--", lw=1, label="upright")
             lo, hi = y.min(), y.max()
-            lbl = f"hanging ({down_k})"
+            lbl = "hanging"
             for k in range(int(np.floor(lo / (2 * np.pi))) - 1, int(np.ceil(hi / (2 * np.pi))) + 1):
                 down = np.pi + 2 * np.pi * k
                 if lo - 0.2 <= down <= hi + 0.2:
                     ax.axhline(a * down, color="gray", ls=":", lw=1, label=lbl)
                     lbl = None
             return
-        ax.plot(t, a * y, color="tab:blue", lw=1, label="pend_pos (unwrapped)")
+        ax.plot(t, a * y, color="tab:blue", lw=1, label=r"$\theta_2$")
         lo, hi = y.min(), y.max()
-        up_lbl, down_lbl = f"upright ({up_k})", f"hanging ({down_k})"
+        up_lbl, down_lbl = "upright", "hanging"
         for k in range(int(np.floor(lo / (2 * np.pi))) - 1, int(np.ceil(hi / (2 * np.pi))) + 2):
             up, down = 2 * np.pi * k, np.pi + 2 * np.pi * k
             if lo - np.pi <= up <= hi + np.pi:
@@ -689,7 +702,7 @@ class FurataPostprocessor:
         ax = axes[0, 2]
         labels = list(LQR_TERM_LABELS)
         if not self.lqr_centered(run, i_catch):
-            labels[0] = "-K0*t1"
+            labels[0] = LQR_TERM_LABEL_UNCENTERED
         for term, lbl, c, k in zip(terms, labels, LQR_TERM_COLORS, self.K):
             ax.plot(t, term, color=c, lw=1, label=f"{lbl}  (K={k:+.3f})")
         ax.plot(t, lqr_sum, color="k", lw=1.2, ls="--", label="sum")
@@ -1113,8 +1126,9 @@ if __name__ == "__main__":
                         help="Start the catch window AT the catch, showing no swing-up "
                              "(overrides --t-before; --plot catch / terms)")
     parser.add_argument("--t-before", type=float, default=None,
-                        help="Start the catch window this many seconds BEFORE SWING_UP starts, "
-                             "instead of at the last pendulum wrap (--plot catch / terms)")
+                        help="Start the catch window this many seconds BEFORE SWING_UP starts "
+                             "(through any logging gap, holding the last value), instead of at "
+                             "the last pendulum wrap (--plot catch / terms / anim_catch)")
     parser.add_argument("--rad", action="store_true",
                         help="Show angles in radians instead of degrees")
     parser.add_argument("--speed", type=float, default=0.25,
@@ -1130,11 +1144,28 @@ if __name__ == "__main__":
                         help="Saved animation format (anim_*)")
     parser.add_argument("--dpi", type=int, default=80,
                         help="Saved animation dpi (anim_*); 80 -> 1280x560 px")
+    parser.add_argument("--no-swing-pd", action="store_true",
+                        help="Recompute swing-up terms WITHOUT the centering PD, whatever "
+                             "sm_config.hpp says (older logs, e.g. Dec 20)")
+    parser.add_argument("--e-offset", type=float, default=None,
+                        help="Swing-up energy target [J] for recomputed terms, instead of "
+                             "SWINGUP_ENERGY_OFFSET (older logs, e.g. Dec 20: 0)")
+    parser.add_argument("--tau-max", type=float, default=None,
+                        help="Torque clamp [Nm] instead of TAU_MAX (older logs, e.g. Dec 20: 0.75)")
     args = parser.parse_args()
     if args.in_order:
         args.seed = None
 
     pp = FurataPostprocessor(args.log_dirs, deg=not args.rad)
+    if args.no_swing_pd:
+        pp.swing_pd = False
+    if args.e_offset is not None:
+        pp.e_offset = args.e_offset
+    if args.tau_max is not None:
+        pp.tau_max = args.tau_max
+    if args.no_swing_pd or args.e_offset is not None or args.tau_max is not None:
+        print(f"Config override: CENTER_PD={pp.swing_pd}, E_offset={pp.e_offset:.5f} J, "
+              f"TAU_MAX={pp.tau_max} Nm")
     pp.parse_runs()
     if args.plot == "runs":
         pp.plot_runs(kind=args.kind, seed=args.seed, max_runs=args.max_runs)

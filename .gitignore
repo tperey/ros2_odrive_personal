@@ -26,6 +26,7 @@ Thumbs.db
 *.py~
 *.orig
 
-# Sys id files
+# Analysis files
 *.png
 *.pkl
+*.gif
